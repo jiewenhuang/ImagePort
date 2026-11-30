@@ -185,7 +185,7 @@ ImagePort 的数据默认保存在本机：
 
 历史数据优先级最高：应用不会在启动时自动清理历史图片，清理动作必须由用户确认。
 
-历史列表优先读取缩略图，详情、复用和下载时再读取原图；全局备份和导入会覆盖尚未分页加载的历史。当前主线围绕图片生成、编辑与管理，Studio/视频专用实现已退出，旧数据保留方式见 [升级说明](docs/image-workbench-upgrade.md)。实施范围与测试记录分别见 [收敛计划](docs/image-workbench-plan.md) 和 [验收记录](docs/image-workbench-validation.md)。
+历史列表优先读取缩略图，详情、复用和下载时再读取原图；全局备份和导入会覆盖尚未分页加载的历史。数据兼容方式见 [升级说明](docs/image-workbench-upgrade.md)，测试记录见 [验收记录](docs/image-workbench-validation.md)。
 
 ## Acknowledgements
 
