@@ -1,11 +1,16 @@
 import { describe, expect, test } from 'bun:test';
+import { rejects } from 'node:assert/strict';
 import { createEmptyTaskMetadata, DEFAULT_PARAMS, type TaskRecord } from '$lib/domain/types';
 import { DEFAULT_SETTINGS, type AppSettings } from '$lib/domain/settings';
-import { readStoredZipEntries } from '$lib/domain/zip';
+import { createZipBlob, readStoredZipEntries } from '$lib/domain/zip';
+import { createTaskMediaController } from '$lib/storage/task-media-controller';
+import { createTaskImportSummary } from '$lib/domain/task-storage';
 import {
 	buildFullBackupExportFile,
 	buildTasksExportFile,
 	createSafeExportName,
+	mergeFullBackupImport,
+	readTaskImportFile,
 	readFullBackupImportFile
 } from './gallery-import-export';
 
@@ -29,6 +34,41 @@ function task(id: string, createdAt = 100): TaskRecord {
 }
 
 describe('gallery import/export helpers', () => {
+	test('rejects oversized imports before reading the file', async () => {
+		const file = new File([], 'oversized.zip');
+		Object.defineProperty(file, 'size', { value: 129 * 1024 * 1024 });
+		let reads = 0;
+		file.text = async () => {
+			reads++;
+			return '{}';
+		};
+		file.arrayBuffer = async () => {
+			reads++;
+			return new ArrayBuffer(0);
+		};
+		await rejects(readTaskImportFile(file), /128 MB/);
+		await rejects(readFullBackupImportFile(file), /128 MB/);
+		expect(reads).toBe(0);
+	});
+
+	test('rejects repeated ZIP references whose restored media would exceed the limit', async () => {
+		const manifest = {
+			version: 1,
+			exportedAt: 1,
+			settings: DEFAULT_SETTINGS,
+			tasks: [{ ...task('repeated'), images: Array(200).fill('shared.png') }]
+		};
+		const file = new File(
+			[
+				createZipBlob([
+					{ path: 'manifest.json', data: new TextEncoder().encode(JSON.stringify(manifest)) },
+					{ path: 'shared.png', data: new Uint8Array(1024 * 1024) }
+				])
+			],
+			'repeated.zip'
+		);
+		await rejects(readFullBackupImportFile(file), /128 MB/);
+	});
 	test('builds a JSON task export file', async () => {
 		const file = buildTasksExportFile([task('a')], 123);
 		const parsed = JSON.parse(await file.blob.text()) as { version: number; exportedAt: number; tasks: TaskRecord[] };
@@ -75,8 +115,9 @@ describe('gallery import/export helpers', () => {
 			exportedAt: 123,
 			now: new Date('2026-06-11T08:09:10Z')
 		});
-		const result = await readFullBackupImportFile({
-			file: new File([backup.blob], 'backup.zip'),
+		const parsed = await readFullBackupImportFile(new File([backup.blob], 'backup.zip'));
+		const result = mergeFullBackupImport({
+			backup: parsed,
 			tasks: [task('existing', 100)],
 			settings: DEFAULT_SETTINGS,
 			agentConversations: [],
@@ -89,5 +130,88 @@ describe('gallery import/export helpers', () => {
 		expect(result.settings.profiles.some((profile) => profile.id === 'backup-profile')).toBe(true);
 		expect(result.settings.activeProfileId).toBe(DEFAULT_SETTINGS.activeProfileId);
 		expect(result.activeAgentConversationId).toBe(null);
+	});
+
+	test('merges after a delayed import read without losing a completed task or newly created history', async () => {
+		let tasks = [{ ...task('existing'), status: 'running' as TaskRecord['status'], images: [] as string[] }];
+		let finish!: (text: string) => void;
+		const file = new File([], 'tasks.json');
+		file.text = () =>
+			new Promise((resolve) => {
+				finish = resolve;
+			});
+		const parsing = readTaskImportFile(file);
+		tasks = [{ ...task('existing'), images: ['completed-during-import'] }, task('new-during-import', 300)];
+		finish(JSON.stringify({ tasks: [task('imported', 200)] }));
+		const imported = await parsing;
+		const media = createTaskMediaController({
+			getTasks: () => tasks,
+			loadTask: async () => null,
+			loadAllPreviews: async () => [task('existing'), task('unloaded')],
+			onError() {}
+		});
+		await media.withAllPreviews((current) => {
+			tasks = createTaskImportSummary(current, imported).tasks;
+		});
+		expect(tasks.find((item) => item.id === 'existing')?.images).toEqual(['completed-during-import']);
+		expect(tasks.find((item) => item.id === 'existing')?.status).toBe('done');
+		expect(new Set(tasks.map((item) => item.id))).toEqual(
+			new Set(['existing', 'new-during-import', 'imported', 'unloaded'])
+		);
+	});
+
+	test('merges backup tasks and Agent state from the time parsing finishes', async () => {
+		const oldConversation = { id: 'live', title: 'older backup', messages: [], rounds: [], createdAt: 1, updatedAt: 1 };
+		const blob = buildFullBackupExportFile({
+			tasks: [task('existing'), task('imported')],
+			settings: DEFAULT_SETTINGS,
+			agentConversations: [oldConversation]
+		}).blob;
+		let finish!: (bytes: ArrayBuffer) => void;
+		const file = new File([], 'backup.zip');
+		file.arrayBuffer = () =>
+			new Promise((resolve) => {
+				finish = resolve;
+			});
+		const parsing = readFullBackupImportFile(file);
+		const conversation = {
+			id: 'live',
+			title: 'finished during import',
+			messages: [],
+			rounds: [],
+			createdAt: 1,
+			updatedAt: 2
+		};
+		finish(await blob.arrayBuffer());
+		const backup = await parsing;
+		const result = mergeFullBackupImport({
+			backup,
+			tasks: [{ ...task('existing'), images: ['new-result'] }],
+			settings: DEFAULT_SETTINGS,
+			agentConversations: [conversation],
+			activeAgentConversationId: 'live'
+		});
+		expect(result.summary.tasks.find((item) => item.id === 'existing')?.images).toEqual(['new-result']);
+		expect(result.summary.skippedDuplicateCount).toBe(1);
+		expect(result.agentConversations).toEqual([conversation]);
+		expect(result.activeAgentConversationId).toBe('live');
+	});
+
+	test('rejects a backup with missing or empty media instead of returning a successful summary', async () => {
+		const backup = buildFullBackupExportFile({
+			tasks: [task('a')],
+			settings: DEFAULT_SETTINGS,
+			agentConversations: []
+		});
+		const entries = readStoredZipEntries(new Uint8Array(await backup.blob.arrayBuffer()));
+		for (const empty of [false, true]) {
+			const files = [...entries]
+				.filter(([path]) => empty || path !== 'tasks/a/outputs/1.png')
+				.map(([path, data]) => ({ path, data: empty && path === 'tasks/a/outputs/1.png' ? new Uint8Array() : data }));
+			await rejects(
+				readFullBackupImportFile(new File([createZipBlob(files)], 'incomplete.zip')),
+				/tasks\/a\/outputs\/1\.png/
+			);
+		}
 	});
 });

@@ -28,8 +28,7 @@ export interface DragSelectionStartIntent {
 	shouldPreventDefault: boolean;
 }
 
-const DRAG_SELECTION_IGNORED_TARGET_SELECTOR =
-	'[data-no-drag-select],button,input,textarea,select,a,[role="menuitem"]';
+const DRAG_SELECTION_IGNORED_TARGET_SELECTOR = '[data-no-drag-select],button,input,textarea,select,a,[role="menuitem"]';
 
 export function toggleTaskIdSelection(selectedTaskIds: string[], taskId: string): string[] {
 	if (selectedTaskIds.includes(taskId)) return selectedTaskIds.filter((id) => id !== taskId);

@@ -7,9 +7,11 @@ import {
 	type TaskSnapshotPersistenceOptions
 } from '$lib/domain/task-storage';
 import type { StoredTaskMedia, TaskRecord } from '$lib/domain/types';
+import { checkBackupFootprint, type TaskBackupFootprint } from '$lib/domain/backup-limits';
 import {
 	listStoredImages,
 	readDataUrlImage,
+	readStoredImageSize,
 	removeStoredImage,
 	saveDataUrlImage,
 	type StoredImageFile,
@@ -130,6 +132,7 @@ async function initGalleryDb(): Promise<Database> {
 }
 
 export async function loadStoredTasks(media: 'full' | 'preview' = 'full'): Promise<TaskRecord[] | null> {
+	await saveQueue;
 	const db = await getGalleryDb();
 	if (!db) return null;
 	const rows = await selectStoredTaskRows(db, media);
@@ -137,6 +140,19 @@ export async function loadStoredTasks(media: 'full' | 'preview' = 'full'): Promi
 	const tasks = normalizeTasks(payloads);
 	if (tasks.length !== rows.length) throw new Error('部分历史记录无法读取，已停止本次数据操作，请从备份恢复。');
 	return tasks;
+}
+
+export async function checkHistoryBackupSize(currentTasks: TaskRecord[]): Promise<void> {
+	await saveQueue;
+	const db = await getGalleryDb();
+	const rows = db ? await selectTaskBackupFootprints(db) : [];
+	await checkBackupFootprint(rows, currentTasks, readStoredImageSize);
+}
+
+export function selectTaskBackupFootprints(db: GalleryDbSelector): Promise<TaskBackupFootprint[]> {
+	return db.select<TaskBackupFootprint[]>(
+		"SELECT length(CAST(payload AS BLOB)) AS payloadBytes, json_extract(payload, '$.imageRefs') AS imageRefs FROM gallery_tasks"
+	);
 }
 
 export async function loadStoredTasksPage(input: StoredTaskPageRequest = {}): Promise<StoredTaskPage | null> {

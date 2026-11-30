@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
+import { rejects, throws } from 'node:assert/strict';
 import { DEFAULT_SETTINGS } from './settings';
 import { createEmptyTaskMetadata, DEFAULT_PARAMS, type TaskRecord } from './types';
-import { buildFullBackupPayload, restoreFullBackupTasks } from './full-backup';
+import { buildFullBackupPayload, parseFullBackupManifest, restoreFullBackupTasks } from './full-backup';
 
 function task(overrides: Partial<TaskRecord> = {}): TaskRecord {
 	return {
@@ -23,6 +24,42 @@ function task(overrides: Partial<TaskRecord> = {}): TaskRecord {
 }
 
 describe('full backup helpers', () => {
+	test('rejects each missing referenced media type without returning partially restored tasks', async () => {
+		const payload = buildFullBackupPayload(
+			[task({ streamPartialImageIds: ['data:image/png;base64,cGFydGlhbA=='] })],
+			DEFAULT_SETTINGS
+		);
+		for (const missing of payload.files) {
+			await rejects(
+				restoreFullBackupTasks(payload.manifest, async (path) => (path === missing.path ? null : 'image-data')),
+				(error: unknown) => error instanceof Error && error.message.includes(missing.path)
+			);
+		}
+	});
+
+	test('accepts older backups without thumbnail or partial fields', async () => {
+		const payload = buildFullBackupPayload([task()], DEFAULT_SETTINGS);
+		delete payload.manifest.tasks[0].thumbnailImages;
+		const legacy = payload.manifest as unknown as { tasks: Array<{ streamPartialImageIds?: string[] }> };
+		delete legacy.tasks[0].streamPartialImageIds;
+		const manifest = parseFullBackupManifest(payload.manifest);
+		const restored = await restoreFullBackupTasks(manifest, async () => 'image-data');
+		expect(restored[0].images).toEqual(['image-data']);
+		expect(restored[0].thumbnailImages).toEqual([]);
+		expect(restored[0].streamPartialImageIds).toEqual([]);
+	});
+
+	test('validates manifest versions, task shape and duplicate identifiers before restoration', () => {
+		const manifest = buildFullBackupPayload([task()], DEFAULT_SETTINGS).manifest;
+		for (const value of [
+			null,
+			{ ...manifest, version: 2 },
+			{ ...manifest, tasks: [{}] },
+			{ ...manifest, tasks: [manifest.tasks[0], manifest.tasks[0]] }
+		]) {
+			throws(() => parseFullBackupManifest(value));
+		}
+	});
 	test('moves task images into backup files and stores manifest references', async () => {
 		const payload = buildFullBackupPayload([task()], DEFAULT_SETTINGS, 123, [
 			{ id: 'conv-1', title: 'Agent', messages: [], rounds: [], createdAt: 1, updatedAt: 2 }

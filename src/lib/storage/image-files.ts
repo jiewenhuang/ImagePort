@@ -1,4 +1,4 @@
-import { BaseDirectory, mkdir, readDir, readFile, remove, writeFile } from '@tauri-apps/plugin-fs';
+import { BaseDirectory, mkdir, readDir, readFile, remove, stat, writeFile } from '@tauri-apps/plugin-fs';
 import { canUseTauriPlugins } from './runtime';
 
 export type StoredImageKind = 'inputs' | 'outputs' | 'masks' | 'thumbs' | 'partials';
@@ -41,6 +41,15 @@ export async function removeStoredImage(file: StoredImageFile): Promise<boolean>
 		return true;
 	} catch {
 		return false;
+	}
+}
+
+export async function readStoredImageSize(file: StoredImageFile): Promise<number | null> {
+	if (!canUseTauriPlugins()) return null;
+	try {
+		return (await stat(file.path, { baseDir: BaseDirectory.AppLocalData })).size;
+	} catch {
+		return null;
 	}
 }
 

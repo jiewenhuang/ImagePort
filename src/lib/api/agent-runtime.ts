@@ -72,12 +72,7 @@ export function buildAgentResponsesRequest(input: BuildAgentResponsesRequestInpu
 	const previousResponseId =
 		contextStrategy === 'server-chain' ? findPreviousResponseId(input.conversation, input.roundId) : null;
 	const tools: Array<Record<string, unknown>> = [
-		buildAgentImageTool(
-			input.params,
-			input.intent,
-			input.mask,
-			input.partialImages
-		)
+		buildAgentImageTool(input.params, input.intent, input.mask, input.partialImages)
 	];
 	if (input.settings.agentWebSearch) {
 		tools.unshift({ type: 'web_search' });
@@ -195,7 +190,7 @@ export function sanitizeUnsupportedToolOutput(value: string): {
 	const hasXmlToolCall = /<tool_call\b/i.test(value);
 	const hasPseudoToolCall =
 		/(?:^|\n)\s*to=(?:multi_tool_use\.[\w.-]+|functions\.[\w.-]+)\b/i.test(value) ||
-	/"recipient_name"\s*:\s*"(?:functions|multi_tool_use)\.[\w.-]+"/i.test(value);
+		/"recipient_name"\s*:\s*"(?:functions|multi_tool_use)\.[\w.-]+"/i.test(value);
 	if (!hasXmlToolCall && !hasPseudoToolCall) {
 		return { text: value.trim(), unsupportedToolOutput: false };
 	}

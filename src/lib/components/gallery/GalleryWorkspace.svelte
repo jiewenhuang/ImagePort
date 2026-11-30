@@ -105,6 +105,7 @@
 	} from '$lib/domain/settings';
 	import { getProviderCapabilities, getProviderInputValidationMessage } from '$lib/domain/provider-capabilities';
 	import {
+		createTaskImportSummary,
 		estimateTasksStorageBytesAsync,
 		mergeTaskSnapshots,
 		resolveStoredTasks,
@@ -121,6 +122,7 @@
 	import { deleteStoredInputDraft, loadStoredInputDraft, saveStoredInputDraft } from '$lib/storage/app-store';
 	import {
 		cleanupUnreferencedTaskImageFiles,
+		checkHistoryBackupSize,
 		deleteTaskImageFiles,
 		deleteStoredTasks,
 		loadStoredAgentConversations,
@@ -143,6 +145,7 @@
 		buildFullBackupExportFile,
 		buildTasksExportFile,
 		createSafeExportName,
+		mergeFullBackupImport,
 		readFullBackupImportFile,
 		readTaskImportFile
 	} from './gallery-import-export';
@@ -207,6 +210,10 @@
 	let lightboxTaskId = $state<string | null>(null);
 	let hasHydratedInputDraft = $state(false);
 	let hasHydratedTasks = $state(false);
+	let unsavedTaskIds = $state<string[]>([]);
+	let retryingTaskSave = $state(false);
+	let isImportingData = $state(false);
+	let unsavedTasks = $derived(tasks.filter((task) => unsavedTaskIds.includes(task.id)));
 	let taskHydrationFailed = $state(false);
 	let fileInput: HTMLInputElement | undefined;
 	let agentMessagesViewport = $state<HTMLDivElement>();
@@ -217,8 +224,15 @@
 		deleteTasks: deleteStoredTasks,
 		getTasks: () => tasks,
 		onError(message) {
-			error = message;
-			toast.error('任务保存失败', { description: message });
+			toast.error('任务尚未保存', { description: message });
+		},
+		allowLocalStorageFallback: !canUseTauriPlugins(),
+		onTaskSave(taskId, saved) {
+			unsavedTaskIds = saved
+				? unsavedTaskIds.filter((id) => id !== taskId)
+				: unsavedTaskIds.includes(taskId)
+					? unsavedTaskIds
+					: [...unsavedTaskIds, taskId];
 		}
 	});
 
@@ -263,8 +277,29 @@
 		onError(message) {
 			error = message;
 			toast.error('生成失败', { description: message });
+		},
+		onSaveError(taskId, message) {
+			if (!unsavedTaskIds.includes(taskId)) unsavedTaskIds = [...unsavedTaskIds, taskId];
+			toast.error('任务尚未保存', { description: message });
 		}
 	});
+
+	async function retryUnsavedTasks() {
+		if (retryingTaskSave || isImportingData) return;
+		retryingTaskSave = true;
+		try {
+			const results = await Promise.all(unsavedTasks.map((task) => taskPersistence.persistTaskSnapshotNow(task)));
+			if (results.every(Boolean)) toast.success('任务已保存');
+		} finally {
+			retryingTaskSave = false;
+		}
+	}
+
+	function blockDuringImport() {
+		if (!isImportingData) return false;
+		toast.warning('正在导入数据，请完成后再修改历史任务');
+		return true;
+	}
 
 	let activeFavoriteCollectionId = $derived(settings.activeFavoriteCollectionId);
 	let favoriteCollections = $derived(settings.favoriteCollections as FavoriteCollection[]);
@@ -819,8 +854,9 @@
 		}
 
 		const completedTasks = tasks.filter((task) => taskIds.includes(task.id));
-		await Promise.all(completedTasks.map((task) => taskPersistence.persistTaskSnapshotNow(task)));
+		const saved = await Promise.all(completedTasks.map((task) => taskPersistence.persistTaskSnapshotNow(task)));
 		return {
+			saved: saved.every(Boolean),
 			taskIds,
 			imageCount: completedTasks.reduce((count, task) => count + task.images.length, 0),
 			partialTaskCount: completedTasks.filter((task) => task.status === 'partial').length,
@@ -903,7 +939,7 @@
 			}));
 			tasks = nextTasks;
 			const updatedTask = nextTasks.find((task) => task.id === taskId);
-			if (updatedTask) await taskPersistence.persistTaskSnapshotNow(updatedTask);
+			const saved = updatedTask ? await taskPersistence.persistTaskSnapshotNow(updatedTask) : false;
 
 			const conversation = getAgentConversation(input.conversationId);
 			if (conversation) {
@@ -938,16 +974,16 @@
 					})
 				);
 			}
-			if (result.status === 'partial') {
+			if (saved && result.status === 'partial') {
 				toast.warning('Agent 图片部分生成完成', {
 					description: formatActualImageCount(result.images.length, taskParams.n)
 				});
-			} else {
+			} else if (saved) {
 				toast.success('Agent 生成完成', {
 					description: formatActualImageCount(result.images.length, taskParams.n)
 				});
 			}
-			notifyAgentImagesCompleted(input.prompt, result.images.length);
+			if (saved) notifyAgentImagesCompleted(input.prompt, result.images.length);
 		} catch (err) {
 			if (isAgentRoundCanceled(input.roundId)) return;
 			const message = err instanceof Error ? err.message : String(err);
@@ -1076,10 +1112,10 @@
 						})
 					);
 				}
-				if (imageOutcome.imageCount) {
+				if (imageOutcome.imageCount && imageOutcome.saved) {
 					toast.success('Agent 生成完成', { description: `已生成 ${imageOutcome.imageCount} 张图片` });
 					notifyAgentImagesCompleted(input.prompt, imageOutcome.imageCount);
-				} else {
+				} else if (!imageOutcome.imageCount) {
 					toast.success('Agent 已回复');
 				}
 				return;
@@ -1108,8 +1144,10 @@
 						})
 					);
 				}
-				toast.success('Agent 生成完成', { description: `已生成 ${imageOutcome.imageCount} 张图片` });
-				notifyAgentImagesCompleted(input.prompt, imageOutcome.imageCount);
+				if (imageOutcome.saved) {
+					toast.success('Agent 生成完成', { description: `已生成 ${imageOutcome.imageCount} 张图片` });
+					notifyAgentImagesCompleted(input.prompt, imageOutcome.imageCount);
+				}
 				return;
 			}
 
@@ -1525,17 +1563,20 @@
 	}
 
 	async function removeCollection(collectionId: string) {
-		const allTasks = await taskMedia.readAllPreviews();
-		const result = deleteFavoriteCollection(allTasks, favoriteCollections, collectionId);
-		tasks = result.tasks;
-		markAllStoredTasksLoaded(result.tasks.length);
-		settings = normalizeSettings({
-			...settings,
-			favoriteCollections: result.collections,
-			activeFavoriteCollectionId:
-				settings.activeFavoriteCollectionId === collectionId ? null : settings.activeFavoriteCollectionId
+		if (blockDuringImport()) return;
+		return taskMedia.withAllPreviews((allTasks) => {
+			if (blockDuringImport()) return;
+			const result = deleteFavoriteCollection(allTasks, favoriteCollections, collectionId);
+			tasks = result.tasks;
+			markAllStoredTasksLoaded(result.tasks.length);
+			settings = normalizeSettings({
+				...settings,
+				favoriteCollections: result.collections,
+				activeFavoriteCollectionId:
+					settings.activeFavoriteCollectionId === collectionId ? null : settings.activeFavoriteCollectionId
+			});
+			void taskPersistence.persistTasksSnapshot(result.tasks, { allowEmpty: true });
 		});
-		void taskPersistence.persistTasksSnapshot(result.tasks, { allowEmpty: true });
 	}
 
 	function toggleSelectionMode() {
@@ -1591,6 +1632,7 @@
 	}
 
 	async function removeSelectedTasks() {
+		if (blockDuringImport()) return;
 		const selectedIds = new Set(selectedTaskIds);
 		const tasksToRemove = tasks.filter((task) => selectedIds.has(task.id));
 		if (!tasksToRemove.length) return;
@@ -1658,6 +1700,7 @@
 	}
 
 	async function removeTask(taskId: string) {
+		if (blockDuringImport()) return;
 		const taskToRemove = tasks.find((task) => task.id === taskId);
 		const nextTasks = removeTasksById(tasks, [taskId]);
 		tasks = nextTasks;
@@ -2099,19 +2142,22 @@
 	}
 
 	async function clearTasks() {
-		const tasksToClear = await taskMedia.readAllPreviews();
-		tasks = [];
-		markAllStoredTasksLoaded(0);
-		void refreshTasksStorageBytes([]);
-		cancelGalleryTaskRequests(tasksToClear.map((task) => task.id));
-		clearTaskSelection();
-		selectedTaskId = null;
-		showTaskDetail = false;
-		localStorage.removeItem(TASKS_STORAGE_KEY);
-		const deleted = await taskPersistence.deleteTaskSnapshots(tasksToClear.map((task) => task.id));
-		if (!deleted && canUseTauriPlugins()) throw new Error('清空未能写入数据库，图片文件已保留，请重新启动后重试。');
-		toast.success('任务已清空', { description: `${tasksToClear.length} 个任务已移除` });
-		if (deleted) cleanupDeletedTaskImages(tasksToClear, (failedCount) => `${failedCount} 个任务的图片文件清理失败`);
+		if (blockDuringImport()) throw new Error('正在导入数据，请完成后再清空任务');
+		return taskMedia.withAllPreviews(async (tasksToClear) => {
+			if (blockDuringImport()) throw new Error('正在导入数据，请完成后再清空任务');
+			tasks = [];
+			markAllStoredTasksLoaded(0);
+			void refreshTasksStorageBytes([]);
+			cancelGalleryTaskRequests(tasksToClear.map((task) => task.id));
+			clearTaskSelection();
+			selectedTaskId = null;
+			showTaskDetail = false;
+			localStorage.removeItem(TASKS_STORAGE_KEY);
+			const deleted = await taskPersistence.deleteTaskSnapshots(tasksToClear.map((task) => task.id));
+			if (!deleted && canUseTauriPlugins()) throw new Error('清空未能写入数据库，图片文件已保留，请重新启动后重试。');
+			toast.success('任务已清空', { description: `${tasksToClear.length} 个任务已移除` });
+			if (deleted) cleanupDeletedTaskImages(tasksToClear, (failedCount) => `${failedCount} 个任务的图片文件清理失败`);
+		});
 	}
 
 	function cleanupDeletedTaskImages(
@@ -2129,6 +2175,7 @@
 	}
 
 	async function cleanupImages() {
+		if (blockDuringImport()) throw new Error('正在导入数据，请完成后再清理图片');
 		const result = await cleanupUnreferencedTaskImageFiles(tasks);
 		if (result.failedCount > 0) {
 			toast.warning('图片清理完成', {
@@ -2144,6 +2191,7 @@
 
 	async function exportTasks() {
 		try {
+			await checkHistoryBackupSize(tasks);
 			const allTasks = await taskMedia.resolveMany(await taskMedia.readAllPreviews());
 			const file = buildTasksExportFile(allTasks);
 			if (await saveBlobToFile(file.blob, file.fileName))
@@ -2155,6 +2203,7 @@
 
 	async function exportFullBackup() {
 		try {
+			await checkHistoryBackupSize(tasks);
 			const allTasks = await taskMedia.resolveMany(await taskMedia.readAllPreviews());
 			const file = buildFullBackupExportFile({ tasks: allTasks, settings, agentConversations });
 			if (await saveBlobToFile(file.blob, file.fileName))
@@ -2164,40 +2213,59 @@
 		}
 	}
 
-	async function importTasksFromFile(file: File): Promise<TaskImportSummary> {
-		const summary = await readTaskImportFile(file, await taskMedia.readAllPreviews());
+	async function withDataImport<Result>(action: () => Promise<Result>): Promise<Result> {
+		if (isImportingData || retryingTaskSave) throw new Error('正在保存或导入任务，请完成后重试');
+		isImportingData = true;
+		try {
+			return await action();
+		} finally {
+			isImportingData = false;
+		}
+	}
+
+	async function applyTaskImport(summary: TaskImportSummary) {
 		tasks = summary.tasks;
 		markAllStoredTasksLoaded(summary.tasks.length);
 		void refreshTasksStorageBytes(summary.tasks);
 		const saved = await taskPersistence.persistTasksSnapshot(summary.tasks);
-		if (!saved && canUseTauriPlugins()) throw new Error('导入未能写入数据库，请重试；原有记录仍保留在数据库中。');
-		toast.success('任务已导入', {
-			description: `新增 ${summary.addedCount} 个，跳过 ${summary.skippedDuplicateCount} 个重复任务`
+		if (!saved) throw new Error('导入更改尚未保存，请点击“重试保存”；原有记录仍保留在数据库中。');
+	}
+
+	async function importTasksFromFile(file: File): Promise<TaskImportSummary> {
+		return withDataImport(async () => {
+			const imported = await readTaskImportFile(file);
+			return taskMedia.withAllPreviews(async (currentTasks) => {
+				const summary = createTaskImportSummary(currentTasks, imported);
+				await applyTaskImport(summary);
+				toast.success('任务已导入', {
+					description: `新增 ${summary.addedCount} 个，跳过 ${summary.skippedDuplicateCount} 个重复任务`
+				});
+				return summary;
+			});
 		});
-		return summary;
 	}
 
 	async function importFullBackupFromFile(file: File): Promise<TaskImportSummary> {
-		const result = await readFullBackupImportFile({
-			file,
-			tasks: await taskMedia.readAllPreviews(),
-			settings,
-			agentConversations,
-			activeAgentConversationId
+		return withDataImport(async () => {
+			const backup = await readFullBackupImportFile(file);
+			return taskMedia.withAllPreviews(async (currentTasks) => {
+				const result = mergeFullBackupImport({
+					backup,
+					tasks: currentTasks,
+					settings,
+					agentConversations,
+					activeAgentConversationId
+				});
+				settings = result.settings;
+				agentConversations = result.agentConversations;
+				activeAgentConversationId = result.activeAgentConversationId;
+				await applyTaskImport(result.summary);
+				toast.success('完整备份已恢复', {
+					description: `新增 ${result.summary.addedCount} 个任务，跳过 ${result.summary.skippedDuplicateCount} 个重复任务`
+				});
+				return result.summary;
+			});
 		});
-		settings = result.settings;
-		agentConversations = result.agentConversations;
-		activeAgentConversationId = result.activeAgentConversationId;
-		const summary = result.summary;
-		tasks = summary.tasks;
-		markAllStoredTasksLoaded(summary.tasks.length);
-		void refreshTasksStorageBytes(summary.tasks);
-		const saved = await taskPersistence.persistTasksSnapshot(summary.tasks);
-		if (!saved && canUseTauriPlugins()) throw new Error('恢复未能写入数据库，请重试；原有记录仍保留在数据库中。');
-		toast.success('完整备份已恢复', {
-			description: `新增 ${summary.addedCount} 个任务，跳过 ${summary.skippedDuplicateCount} 个重复任务`
-		});
-		return summary;
 	}
 
 	function saveMask(nextMask: MaskDraft) {
@@ -2405,6 +2473,22 @@
 			</div>
 		</div>
 	</header>
+
+	{#if unsavedTasks.length}
+		<div
+			data-no-drag-select
+			class="border-destructive/30 bg-destructive/5 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-3 text-sm sm:px-6"
+			role="status"
+		>
+			<div>
+				<p class="font-medium">{unsavedTasks.length} 个任务的最新更改尚未保存</p>
+				<p class="text-muted-foreground text-xs">已生成的图片仍可查看和下载。重试保存不会重新生图，请保存后再退出。</p>
+			</div>
+			<Button variant="outline" size="sm" disabled={retryingTaskSave || isImportingData} onclick={retryUnsavedTasks}>
+				{retryingTaskSave ? '正在保存…' : '重试保存'}
+			</Button>
+		</div>
+	{/if}
 
 	<main
 		data-home-main

@@ -13,7 +13,7 @@ type RunnerInput = GalleryTaskInput &
 interface GalleryTaskControllerOptions {
 	getTask(id: string): TaskRecord | undefined;
 	updateTask(id: string, update: (task: TaskRecord) => TaskRecord): void;
-	persistTask(task: TaskRecord): Promise<unknown>;
+	persistTask(task: TaskRecord): Promise<boolean>;
 	persistPartial(id: string): void;
 	runRequest(input: RunnerInput): Promise<ImageRequestGroupSummary>;
 	createRequestId(id: string): string;
@@ -21,11 +21,21 @@ interface GalleryTaskControllerOptions {
 	cancelRequests(ids: string[]): void;
 	onComplete(result: ImageRequestGroupSummary, input: GalleryTaskInput): void;
 	onError(message: string): void;
+	onSaveError(taskId: string, message: string): void;
 }
 
 export function createGalleryTaskController(options: GalleryTaskControllerOptions) {
 	const active = new Map<string, object>();
 	let disposed = false;
+
+	async function save(task: TaskRecord): Promise<boolean> {
+		try {
+			return await options.persistTask(task);
+		} catch (error) {
+			if (!disposed) options.onSaveError(task.id, error instanceof Error ? error.message : String(error));
+			return false;
+		}
+	}
 
 	async function run(input: GalleryTaskInput): Promise<void> {
 		const { taskId } = input;
@@ -64,8 +74,8 @@ export function createGalleryTaskController(options: GalleryTaskControllerOption
 				streamPartialImageIds: result.streamPartialImages
 			}));
 			const task = options.getTask(taskId);
-			if (task) await options.persistTask(task);
-			if (!disposed) options.onComplete(result, input);
+			const saved = task ? await save(task) : false;
+			if (saved && !disposed && options.getTask(taskId)) options.onComplete(result, input);
 		} catch (error) {
 			if (!isActive()) return;
 			const message = error instanceof Error ? error.message : String(error);
@@ -77,7 +87,7 @@ export function createGalleryTaskController(options: GalleryTaskControllerOption
 				failureCount: getMissingOutputImageCount(task.params.n, task.images.length)
 			}));
 			const task = options.getTask(taskId);
-			if (task) await options.persistTask(task);
+			if (task) await save(task);
 			if (!disposed) options.onError(message);
 		} finally {
 			if (active.get(taskId) === token) active.delete(taskId);

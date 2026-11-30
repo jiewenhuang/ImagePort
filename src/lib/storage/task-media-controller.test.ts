@@ -23,6 +23,28 @@ function task(id: string, preview = true): TaskRecord {
 }
 
 describe('task media controller', () => {
+	test('applies an import with the latest result and excludes tasks deleted while history is loading', async () => {
+		let tasks = [task('running', false), task('deleted')];
+		let finish!: (tasks: TaskRecord[]) => void;
+		const controller = createTaskMediaController({
+			getTasks: () => tasks,
+			loadTask: async () => null,
+			loadAllPreviews: () =>
+				new Promise((resolve) => {
+					finish = resolve;
+				}),
+			onError() {}
+		});
+		const applying = controller.withAllPreviews((all) => {
+			tasks = all;
+		});
+		tasks = [{ ...task('running', false), images: ['just-completed'], isFavorite: true }];
+		finish([task('running'), task('deleted'), task('unloaded')]);
+		await applying;
+		expect(tasks.map((item) => item.id)).toEqual(['running', 'unloaded']);
+		expect(tasks[0].images).toEqual(['just-completed']);
+		expect(tasks[0].isFavorite).toBe(true);
+	});
 	test('refuses global operations when all-history storage is unavailable', async () => {
 		const controller = createTaskMediaController({
 			getTasks: () => [task('visible')],

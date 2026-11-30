@@ -482,7 +482,7 @@ describe('agent runtime', () => {
 
 		const fakeOnly = parseAgentResponsesPayload(
 			{
-			output_text: '<tool_call>{"name":"shell","command":"pwd"}</tool_call>'
+				output_text: '<tool_call>{"name":"shell","command":"pwd"}</tool_call>'
 			},
 			'png'
 		);

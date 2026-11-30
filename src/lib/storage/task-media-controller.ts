@@ -58,7 +58,7 @@ export function createTaskMediaController(options: TaskMediaControllerOptions) {
 		}
 	}
 
-	async function readAllPreviews(): Promise<TaskRecord[]> {
+	async function withAllPreviews<Result>(apply: (tasks: TaskRecord[]) => Result): Promise<Result> {
 		const previousIds = new Set(options.getTasks().map((task) => task.id));
 		const stored = await options.loadAllPreviews();
 		const current = options.getTasks();
@@ -67,8 +67,13 @@ export function createTaskMediaController(options: TaskMediaControllerOptions) {
 		for (const task of stored) {
 			if (!currentById.has(task.id) && !previousIds.has(task.id)) currentById.set(task.id, task);
 		}
-		return [...currentById.values()].sort((a, b) => b.createdAt - a.createdAt);
+		// Apply synchronously with the latest state; another async return must not expose an old snapshot.
+		return apply([...currentById.values()].sort((a, b) => b.createdAt - a.createdAt));
 	}
 
-	return { resolve, resolveMany, withMedia, readAllPreviews };
+	async function readAllPreviews(): Promise<TaskRecord[]> {
+		return withAllPreviews((tasks) => tasks);
+	}
+
+	return { resolve, resolveMany, withMedia, readAllPreviews, withAllPreviews };
 }

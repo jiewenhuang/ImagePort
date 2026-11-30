@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { spawnSync } from 'node:child_process';
-import { normalizeVersionInput, syncVersionFiles } from './sync-version.mjs';
+import { normalizeVersionInput, readVersionFiles, syncVersionFiles } from './sync-version.mjs';
 
 const VERSION_FILE_PATHS = [
 	'package.json',
@@ -25,9 +25,12 @@ export async function runRelease({ rootDir = process.cwd(), versionInput, runGit
 	const remoteTag = runGit(['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]);
 	if (remoteTag.stdout.trim() !== '') throw new Error(`Tag ${tag} already exists on origin`);
 
-	await syncVersionFiles(rootDir, version);
-	runGit(['add', ...VERSION_FILE_PATHS]);
-	runGit(['commit', '-m', `chore: release ${tag}`]);
+	const versions = await readVersionFiles(rootDir);
+	if (Object.values(versions).some((current) => current !== version)) {
+		await syncVersionFiles(rootDir, version);
+		runGit(['add', ...VERSION_FILE_PATHS]);
+		runGit(['commit', '-m', `chore: release ${tag}`]);
+	}
 	runGit(['tag', tag]);
 	runGit(['push', 'origin', 'HEAD']);
 	runGit(['push', 'origin', tag]);
@@ -59,7 +62,9 @@ async function main() {
 	try {
 		const { version, tag } = await runRelease({ versionInput });
 		console.log(`Released ${version}. Pushed commit and tag ${tag}.`);
-		console.log(`Create and publish a GitHub Release from ${tag} to build and upload Tauri bundles.`);
+		console.log(
+			`GitHub Actions will validate ${tag}, build all desktop installers, and prepare a draft Release. Review the draft before publishing.`
+		);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : error);
 		process.exitCode = 1;

@@ -221,7 +221,8 @@
 			<div>
 				<h4 class="text-sm font-semibold">完整备份 ZIP</h4>
 				<p class="text-muted-foreground mt-1 text-xs">
-					导出设置、Agent 会话、全部历史任务和对应图片文件；恢复时默认合并导入，不覆盖现有任务。
+					导出设置、Agent 会话、全部历史任务和对应图片文件；恢复时默认合并导入，不覆盖现有任务。 整包导入、导出上限为
+					128 MB，导出前会估算大小；较大图库请使用系统文件备份保留应用数据目录。
 				</p>
 			</div>
 			<div class="flex shrink-0 gap-2">

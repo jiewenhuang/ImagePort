@@ -28,6 +28,22 @@ async function createFixture() {
 }
 
 describe('release command', () => {
+	test('tags an already prepared version without attempting an empty commit', async () => {
+		const root = await createFixture();
+		const calls = [];
+		await runRelease({
+			rootDir: root,
+			versionInput: '0.1.0',
+			runGit: (args) => {
+				calls.push(args);
+				return { stdout: '', stderr: '' };
+			}
+		});
+		expect(calls.some((args) => args[0] === 'commit')).toBe(false);
+		expect(calls.some((args) => args[0] === 'add')).toBe(false);
+		expect(calls).toContainEqual(['tag', 'v0.1.0']);
+		expect(calls).toContainEqual(['push', 'origin', 'v0.1.0']);
+	});
 	test('updates versions, commits, tags, and pushes', async () => {
 		const root = await createFixture();
 		const calls = [];

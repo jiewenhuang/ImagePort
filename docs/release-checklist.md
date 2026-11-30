@@ -7,11 +7,14 @@
 - `bun run build`
 - `cargo check` in `src-tauri`
 - `bun run lint:oxc`
+- `bun run format:check`
 - `cargo fmt --check` in `src-tauri`
 - `cargo test --lib` in `src-tauri` for native atomic snapshot commits and rollback.
 - `bun qa/image-workbench-sql.ts` for real SQLite preview/update preservation checks.
 - `bun run release:check <release-tag>` after selecting the release version.
 - Manual launch with `bun run tauri dev`
+- `.github/workflows/ci.yml`: frontend/data checks and native tests/builds on macOS, Windows and Linux must pass on the exact commit to be merged.
+- Downloadable CI installers include platform-specific SHA-256 checksums. Tag pushes rerun those gates before creating a **draft** Release; published releases are never modified by the workflow.
 
 ## Data Compatibility
 
@@ -23,6 +26,10 @@
 - Import/export/cleanup includes history beyond the first loaded page. Favorites retain original file references and raw provider responses.
 - A failed all-history read stops global data operations; missing original files report an error instead of exporting thumbnails.
 - Batch task and Agent snapshots commit on one SQLite connection and remain visible after restarting the packaged app.
+- Generation finishing during JSON/ZIP parsing retains its latest images and state; existing Agent conversation IDs remain unique.
+- Backups with missing/empty media, invalid manifests, corrupt CRCs, or duplicate entries fail before changing workspace state.
+- Failed task saves keep their images visible with a retry control; retry saves locally without submitting generation again.
+- Whole-history export estimates payload/file sizes before loading originals and rejects estimates over 128 MiB. JSON/ZIP import rejects large files before reading contents, including ZIPs whose repeated references expand over the limit.
 - Legacy settings import preserves image/Agent profiles and credentials and ignores retired Studio/video/S3 fields.
 - Old Studio databases, tables, media, and WebKit data are retained; startup does not initialize Studio or resume video jobs.
 
@@ -64,4 +71,4 @@ Before release, re-check that no unused plugin permissions remain.
 - Restart during generation; confirm the interrupted task is shown without automatically submitting another request.
 - Keep Gallery generation running while switching to Agent, settings, and another history page.
 
-The image-workbench pass is recorded in [image-workbench-validation.md](image-workbench-validation.md). Upgrade and archival details are in [image-workbench-upgrade.md](image-workbench-upgrade.md). GB-scale ZIP export/restore, signed distribution, and Windows/Linux real-device validation require separate coverage.
+The image-workbench pass is recorded in [image-workbench-validation.md](image-workbench-validation.md). Upgrade and archival details are in [image-workbench-upgrade.md](image-workbench-upgrade.md). GB-scale ZIP export/restore is explicitly limited until streaming or split archives are implemented. Signed distribution, real-service smoke tests, and Windows/Linux real-device validation remain requirements before public distribution.

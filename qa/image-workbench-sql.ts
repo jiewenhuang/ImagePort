@@ -9,6 +9,7 @@ import {
 	previewFileBackedTaskPayload,
 	selectTaskRowsPage,
 	selectStoredTaskRows,
+	selectTaskBackupFootprints,
 	upsertTaskRow
 } from '../src/lib/storage/gallery-db';
 
@@ -60,6 +61,9 @@ await upsertTaskRow(
 	await createFileBackedTaskPayload({ ...preview, isFavorite: true }, files)
 );
 const [stored] = await selectStoredTaskRows(selector, 'full');
+const [footprint] = await selectTaskBackupFootprints(selector);
+assert.equal(footprint.payloadBytes, Buffer.byteLength(stored.payload));
+assert.deepEqual(JSON.parse(footprint.imageRefs!), payload.imageRefs);
 const saved = JSON.parse(stored.payload);
 assert.equal(saved.task.rawResponsePayload, original.rawResponsePayload);
 assert.equal(saved.task.isFavorite, true);

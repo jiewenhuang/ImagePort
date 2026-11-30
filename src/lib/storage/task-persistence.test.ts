@@ -72,8 +72,71 @@ describe('task persistence controller', () => {
 
 		const saved = await controller.persistTasksSnapshot(tasks);
 
-		expect(saved).toBe(false);
+		expect(saved).toBe(true);
 		expect(JSON.parse(fallback.values.get('tasks') ?? '[]')[0].id).toBe('task-1');
+	});
+
+	test('tracks failed final saves and retries the same images without running a generation', async () => {
+		const completed = task({ status: 'done', images: ['original'] });
+		const outcomes: boolean[] = [];
+		const snapshots: TaskRecord[] = [];
+		let available = false;
+		const controller = createTaskPersistenceController({
+			storageKey: 'tasks',
+			localStorage: createMemoryLocalStorage(),
+			getTasks: () => [completed],
+			saveTasks: async () => true,
+			saveTask: async (snapshot) => {
+				snapshots.push(snapshot);
+				if (!available) throw new Error('disk full');
+				return true;
+			},
+			onTaskSave: (_id, saved) => outcomes.push(saved)
+		});
+		expect(await controller.persistTaskSnapshotNow(completed)).toBe(false);
+		available = true;
+		expect(await controller.persistTaskSnapshotNow(completed)).toBe(true);
+		expect(outcomes).toEqual([false, true]);
+		expect(snapshots.map((snapshot) => snapshot.images)).toEqual([['original'], ['original']]);
+	});
+
+	test('does not silently fall back to localStorage when the desktop database is unavailable', async () => {
+		const fallback = createMemoryLocalStorage();
+		const outcomes: boolean[] = [];
+		const errors: string[] = [];
+		const controller = createTaskPersistenceController({
+			storageKey: 'tasks',
+			localStorage: fallback,
+			getTasks: () => [task()],
+			saveTask: async () => false,
+			saveTasks: async () => false,
+			allowLocalStorageFallback: false,
+			onTaskSave: (_id, saved) => outcomes.push(saved),
+			onError: (message) => errors.push(message)
+		});
+		expect(await controller.persistTaskSnapshotNow(task())).toBe(false);
+		expect(fallback.values.size).toBe(0);
+		expect(outcomes).toEqual([false]);
+		expect(errors[0].includes('本地数据库不可用')).toBe(true);
+	});
+
+	test('reports failed browser fallback writes instead of declaring a task saved', async () => {
+		const outcomes: boolean[] = [];
+		const controller = createTaskPersistenceController({
+			storageKey: 'tasks',
+			getTasks: () => [task()],
+			localStorage: {
+				removeItem() {},
+				setItem() {
+					throw new Error('quota exceeded');
+				}
+			},
+			saveTask: async () => false,
+			saveTasks: async () => false,
+			onTaskSave: (_id, saved) => outcomes.push(saved)
+		});
+		expect(await controller.persistTaskSnapshotNow(task())).toBe(false);
+		expect(outcomes).toEqual([false]);
 	});
 
 	test('reports task save failures through the error callback', async () => {

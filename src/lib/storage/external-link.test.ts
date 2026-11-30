@@ -26,9 +26,7 @@ describe('external links', () => {
 			}
 		});
 
-		expect(opened).toEqual([
-			['https://github.com/jiewenhuang/ImagePort/releases', '_blank', 'noopener,noreferrer']
-		]);
+		expect(opened).toEqual([['https://github.com/jiewenhuang/ImagePort/releases', '_blank', 'noopener,noreferrer']]);
 	});
 
 	test('rejects non-http URLs', async () => {

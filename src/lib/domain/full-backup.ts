@@ -29,6 +29,42 @@ export interface FullBackupPayload {
 	files: FullBackupFile[];
 }
 
+export function parseFullBackupManifest(value: unknown): FullBackupManifest {
+	if (!isRecord(value) || value.version !== 1 || !isRecord(value.settings) || !Array.isArray(value.tasks)) {
+		throw new Error('备份清单格式或版本不受支持');
+	}
+	if (value.agentConversations !== undefined && !Array.isArray(value.agentConversations)) {
+		throw new Error('备份中的 Agent 会话格式不正确');
+	}
+	const ids = new Set<string>();
+	for (const task of value.tasks) {
+		if (
+			!isRecord(task) ||
+			typeof task.id !== 'string' ||
+			!task.id.trim() ||
+			typeof task.prompt !== 'string' ||
+			!task.prompt.trim() ||
+			!isImagePaths(task.images) ||
+			!Array.isArray(task.inputImages) ||
+			(task.thumbnailImages !== undefined && !isImagePaths(task.thumbnailImages)) ||
+			(task.streamPartialImageIds !== undefined && !isImagePaths(task.streamPartialImageIds)) ||
+			!task.inputImages.every(
+				(image) =>
+					isRecord(image) &&
+					typeof image.id === 'string' &&
+					typeof image.name === 'string' &&
+					isImagePath(image.dataUrl)
+			) ||
+			(task.mask != null &&
+				(!isRecord(task.mask) || typeof task.mask.targetImageId !== 'string' || !isImagePath(task.mask.dataUrl)))
+		)
+			throw new Error('备份中的任务或图片引用格式不正确');
+		if (ids.has(task.id)) throw new Error(`备份包含重复任务：${task.id}`);
+		ids.add(task.id);
+	}
+	return value as unknown as FullBackupManifest;
+}
+
 export function buildFullBackupPayload(
 	tasks: TaskRecord[],
 	settings: AppSettings,
@@ -100,22 +136,22 @@ export async function restoreFullBackupTasks(
 		const inputImages = await Promise.all(
 			task.inputImages.map(async (image) => ({
 				...image,
-				dataUrl: (await readFile(image.dataUrl)) ?? ''
+				dataUrl: await readRequiredImage(image.dataUrl, readFile)
 			}))
 		);
 		const mask = task.mask
 			? {
 					...task.mask,
-					dataUrl: (await readFile(task.mask.dataUrl)) ?? ''
+					dataUrl: await readRequiredImage(task.mask.dataUrl, readFile)
 				}
 			: null;
 		tasks.push({
 			...task,
-			images: images.filter(Boolean),
-			streamPartialImageIds: streamPartialImageIds.filter(Boolean),
-			thumbnailImages: thumbnailImages.filter(Boolean),
-			inputImages: inputImages.filter((image) => image.dataUrl),
-			mask: mask?.dataUrl ? mask : null
+			images,
+			streamPartialImageIds,
+			thumbnailImages,
+			inputImages,
+			mask
 		});
 	}
 	return tasks;
@@ -139,7 +175,25 @@ function addImageFile(files: FullBackupFile[], path: string, dataUrl: string): s
 }
 
 async function readImageRefs(paths: string[], readFile: (path: string) => Promise<string | null>): Promise<string[]> {
-	return Promise.all(paths.map(async (path) => (await readFile(path)) ?? ''));
+	return Promise.all(paths.map((path) => readRequiredImage(path, readFile)));
+}
+
+async function readRequiredImage(path: string, readFile: (path: string) => Promise<string | null>): Promise<string> {
+	const image = await readFile(path);
+	if (!image) throw new Error(`备份缺少或包含空的图片文件：${path}。未恢复任何任务，请使用完整备份重试。`);
+	return image;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isImagePath(value: unknown): value is string {
+	return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isImagePaths(value: unknown): value is string[] {
+	return Array.isArray(value) && value.every(isImagePath);
 }
 
 function safePathPart(value: string): string {

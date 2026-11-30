@@ -11,6 +11,8 @@ export interface TaskPersistenceControllerOptions {
 	setTimeout?: (callback: () => void, timeout: number) => ReturnType<typeof window.setTimeout>;
 	clearTimeout?: (timer: ReturnType<typeof window.setTimeout>) => void;
 	partialSaveDebounceMs?: number;
+	allowLocalStorageFallback?: boolean;
+	onTaskSave?: (taskId: string, saved: boolean) => void;
 	onError?: (message: string) => void;
 }
 
@@ -31,6 +33,17 @@ export function createTaskPersistenceController(options: TaskPersistenceControll
 	const setTimer = options.setTimeout ?? ((callback, timeout) => globalThis.setTimeout(callback, timeout));
 	const clearTimer = options.clearTimeout ?? ((timer) => globalThis.clearTimeout(timer));
 	const debounceMs = options.partialSaveDebounceMs ?? DEFAULT_PARTIAL_SAVE_DEBOUNCE_MS;
+	const allowFallback = options.allowLocalStorageFallback ?? true;
+
+	function recordSaves(tasks: TaskRecord[], saved: boolean) {
+		for (const task of tasks) options.onTaskSave?.(task.id, saved);
+		return saved;
+	}
+
+	function writeFallback(tasks: TaskRecord[]) {
+		if (!allowFallback) throw new Error('本地数据库不可用，请重试保存');
+		fallbackStorage.setItem(options.storageKey, JSON.stringify(tasks));
+	}
 
 	function reportError(err: unknown) {
 		const message = `任务保存失败：${err instanceof Error ? err.message : String(err)}`;
@@ -42,15 +55,16 @@ export function createTaskPersistenceController(options: TaskPersistenceControll
 			const savedToDatabase = await options.saveTasks(tasks, persistenceOptions);
 			if (savedToDatabase) {
 				fallbackStorage.removeItem(options.storageKey);
-				return true;
+				return recordSaves(tasks, true);
 			}
 			if (tasks.length > 0 || persistenceOptions.allowEmpty) {
-				fallbackStorage.setItem(options.storageKey, JSON.stringify(tasks));
+				writeFallback(tasks);
+				return recordSaves(tasks, true);
 			}
 			return false;
 		} catch (err) {
 			reportError(err);
-			return false;
+			return recordSaves(tasks, false);
 		}
 	}
 
@@ -59,14 +73,14 @@ export function createTaskPersistenceController(options: TaskPersistenceControll
 			const savedToDatabase = await options.saveTask(task);
 			if (savedToDatabase) {
 				fallbackStorage.removeItem(options.storageKey);
-				return true;
+				return recordSaves([task], true);
 			}
 			const tasks = options.getTasks();
-			if (tasks.length > 0) fallbackStorage.setItem(options.storageKey, JSON.stringify(tasks));
-			return false;
+			if (tasks.length > 0) writeFallback(tasks);
+			return recordSaves([task], true);
 		} catch (err) {
 			reportError(err);
-			return false;
+			return recordSaves([task], false);
 		}
 	}
 
@@ -84,15 +98,22 @@ export function createTaskPersistenceController(options: TaskPersistenceControll
 			const deletedFromDatabase = options.deleteTasks ? await options.deleteTasks(ids) : false;
 			if (deletedFromDatabase) {
 				fallbackStorage.removeItem(options.storageKey);
+				for (const id of ids) options.onTaskSave?.(id, true);
 				return true;
 			}
 			const tasks = options.getTasks();
-			fallbackStorage.setItem(options.storageKey, JSON.stringify(tasks));
+			writeFallback(tasks);
 			return false;
 		} catch (err) {
 			reportError(err);
 			const tasks = options.getTasks();
-			fallbackStorage.setItem(options.storageKey, JSON.stringify(tasks));
+			if (allowFallback) {
+				try {
+					writeFallback(tasks);
+				} catch (fallbackError) {
+					reportError(fallbackError);
+				}
+			}
 			return false;
 		}
 	}

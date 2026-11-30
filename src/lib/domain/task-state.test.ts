@@ -31,10 +31,7 @@ describe('task state helpers', () => {
 	});
 
 	test('updates tasks that match a predicate', () => {
-		const tasks = [
-			task({ id: 'task-1', agentRoundId: 'round-1' }),
-			task({ id: 'task-2', agentRoundId: 'round-2' })
-		];
+		const tasks = [task({ id: 'task-1', agentRoundId: 'round-1' }), task({ id: 'task-2', agentRoundId: 'round-2' })];
 
 		const updated = updateTasksWhere(
 			tasks,

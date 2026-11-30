@@ -204,14 +204,14 @@ cd src-tauri && cargo check
 
 更多手动检查见 [release-checklist.md](docs/release-checklist.md)。
 
-GitHub Release 自动打包由 `.github/workflows/release.yml` 负责。创建 tag 并发布 Release 后，workflow 会在 macOS、Windows 和 Linux 上分别运行 `tauri build`，并把安装包上传到当前 Release。
+`.github/workflows/ci.yml` 在分支推送和 PR 时运行前端、数据、原生测试，并构建 macOS、Windows 和 Linux 安装包。全部通过后可从 Actions 下载安装包和 SHA-256 校验文件。
 
-使用发版命令前需保证工作区干净。命令会同步 `package.json`、Tauri 配置、Cargo 包和锁文件版本，创建 release commit 与 tag，并推送当前分支和 tag：
+使用发版命令前需保证工作区干净、当前代码已合入 main，并准备对应的 `docs/releases/<版本>.md`。命令同步四处版本；有版本变更时创建提交，然后创建并推送 tag：
 
 ```bash
 bun run release 0.2.0
 ```
 
-随后在 GitHub 从 `v0.2.0` 创建并发布 Release；workflow 会检出该 tag、校验四处版本一致后构建各平台安装包。
+推送 `v0.2.0` 后，`.github/workflows/release.yml` 校验版本及 main 归属，重新执行全部 CI，最后自动创建附带安装包、校验文件及发布说明的草稿 Release。完成平台实机验收与签名检查后，再手动公开草稿。工作流不会自动公开 Release，也不会修改已公开的版本。
 
 当前 workflow 尚未配置代码签名、公证、Windows 签名证书或 updater 私钥；这些凭据后续可通过 GitHub Secrets 接入。

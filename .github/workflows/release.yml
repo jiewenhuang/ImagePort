@@ -1,60 +1,67 @@
-name: Release
+name: Release candidate
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, for example v0.2.0
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  build-tauri:
-    name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.platform }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos-latest, ubuntu-22.04, windows-latest]
-
+  preflight:
+    runs-on: ubuntu-22.04
     steps:
-      - name: Checkout release tag
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.release.tag_name }}
-
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Verify release version
-        run: bun run release:check "${{ github.event.release.tag_name }}"
-
-      - name: Build and upload bundles
-        uses: tauri-apps/tauri-action@v0
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Validate tag and matching source versions
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          bun -e 'import { normalizeVersionInput, assertVersionsMatchTag } from "./scripts/sync-version.mjs"; const tag = process.env.RELEASE_TAG; if (normalizeVersionInput(tag).tag !== tag) throw new Error("Use an exact v-prefixed version tag"); await assertVersionsMatchTag(process.cwd(), tag);'
+          git merge-base --is-ancestor HEAD origin/main
+
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+
+  draft:
+    name: Prepare draft with validated installers
+    needs: validate
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
         with:
-          projectPath: .
-          releaseId: ${{ github.event.release.id }}
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: imageport-*
+          path: artifacts
+          merge-multiple: true
+      - name: Create or update a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > draft-state.txt; then
+            test "$(cat draft-state.txt)" = true || { echo 'Refusing to modify a published release'; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "ImagePort $RELEASE_TAG" --notes-file "docs/releases/${RELEASE_TAG#v}.md"
+          fi
+          gh release upload "$RELEASE_TAG" artifacts/* --clobber

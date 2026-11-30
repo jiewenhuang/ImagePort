@@ -15,7 +15,10 @@ const input: GalleryTaskInput = {
 	mask: null
 };
 
-function fixture(runRequest: Parameters<typeof createGalleryTaskController>[0]['runRequest']) {
+function fixture(
+	runRequest: Parameters<typeof createGalleryTaskController>[0]['runRequest'],
+	persist: () => Promise<boolean> = async () => true
+) {
 	let task: TaskRecord | undefined = createRunningTask({
 		taskId: input.taskId,
 		taskPrompt: input.prompt,
@@ -29,6 +32,7 @@ function fixture(runRequest: Parameters<typeof createGalleryTaskController>[0]['
 	let notifications = 0;
 	let releases = 0;
 	const canceled: string[][] = [];
+	const saveErrors: string[] = [];
 	const controller = createGalleryTaskController({
 		getTask: () => task,
 		updateTask: (_id, update) => {
@@ -36,6 +40,7 @@ function fixture(runRequest: Parameters<typeof createGalleryTaskController>[0]['
 		},
 		persistTask: async () => {
 			saves++;
+			return persist();
 		},
 		persistPartial: () => undefined,
 		runRequest,
@@ -49,7 +54,8 @@ function fixture(runRequest: Parameters<typeof createGalleryTaskController>[0]['
 		},
 		onError: () => {
 			notifications++;
-		}
+		},
+		onSaveError: (_id, message) => saveErrors.push(message)
 	});
 	return {
 		controller,
@@ -58,11 +64,36 @@ function fixture(runRequest: Parameters<typeof createGalleryTaskController>[0]['
 			task = undefined;
 		},
 		getCounts: () => ({ saves, notifications, releases }),
-		canceled
+		canceled,
+		saveErrors
 	};
 }
 
 describe('gallery task lifecycle', () => {
+	test('keeps generated images without completion notifications when saving fails', async () => {
+		const harness = fixture(
+			async () => summarizeImageRequestGroup([{ status: 'fulfilled', value: { images: ['original'] } }]),
+			async () => false
+		);
+		await harness.controller.run(input);
+		expect(harness.getTask()?.status).toBe('done');
+		expect(harness.getTask()?.images).toEqual(['original']);
+		expect(harness.getCounts()).toEqual({ saves: 1, notifications: 0, releases: 1 });
+	});
+
+	test('reports thrown save errors separately from generation and still releases requests', async () => {
+		const harness = fixture(
+			async () => summarizeImageRequestGroup([{ status: 'fulfilled', value: { images: ['original'] } }]),
+			async () => {
+				throw new Error('disk full');
+			}
+		);
+		await harness.controller.run(input);
+		expect(harness.getTask()?.status).toBe('done');
+		expect(harness.getTask()?.error).toBe(null);
+		expect(harness.saveErrors).toEqual(['disk full']);
+		expect(harness.getCounts()).toEqual({ saves: 1, notifications: 0, releases: 1 });
+	});
 	test('coalesces duplicate starts and saves a completed task once', async () => {
 		let finish!: (value: ReturnType<typeof summarizeImageRequestGroup>) => void;
 		let starts = 0;

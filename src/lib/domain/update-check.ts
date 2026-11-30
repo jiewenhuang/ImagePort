@@ -21,10 +21,7 @@ export interface UpdateCheckInput {
 	fetcher?: UpdateFetch;
 }
 
-export type UpdateFetch = (
-	url: string,
-	init?: RequestInit
-) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>;
+export type UpdateFetch = (url: string, init?: RequestInit) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>;
 
 export async function checkForGitHubUpdate(input: UpdateCheckInput): Promise<UpdateCheckResult> {
 	const fetcher = input.fetcher ?? globalThis.fetch.bind(globalThis);

@@ -5,6 +5,7 @@ node_modules
 /build
 /.svelte-kit
 /package
+/artifacts
 .env
 .env.*
 !.env.example

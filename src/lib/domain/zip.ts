@@ -89,6 +89,7 @@ export function readStoredZipEntries(bytes: Uint8Array): Map<string, Uint8Array>
 		if (signature !== 0x04034b50) break;
 		const compression = readU16(bytes, offset + 8);
 		if (compression !== 0) throw new Error('暂不支持压缩 ZIP 备份');
+		if (readU16(bytes, offset + 6) & 0x09) throw new Error('不支持加密或使用数据描述符的 ZIP 备份');
 		const compressedSize = readU32(bytes, offset + 18);
 		const uncompressedSize = readU32(bytes, offset + 22);
 		const fileNameLength = readU16(bytes, offset + 26);
@@ -100,6 +101,8 @@ export function readStoredZipEntries(bytes: Uint8Array): Map<string, Uint8Array>
 		const name = new TextDecoder().decode(bytes.slice(nameStart, nameStart + fileNameLength));
 		const data = bytes.slice(dataStart, dataEnd);
 		if (data.length !== uncompressedSize) throw new Error('ZIP 文件大小不匹配');
+		if (crc32(data) !== readU32(bytes, offset + 14)) throw new Error(`ZIP 文件校验失败：${name}`);
+		if (entries.has(name)) throw new Error(`ZIP 包含重复文件：${name}`);
 		entries.set(name, data);
 		offset = dataEnd;
 	}
