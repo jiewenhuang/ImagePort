@@ -110,9 +110,13 @@ export async function readFullBackupImportFile(file: File): Promise<FullBackupIm
 /** Merge only after file parsing and history reads finish, using the current workspace state. */
 export function mergeFullBackupImport(input: FullBackupImportInput): FullBackupImportResult {
 	const { backup } = input;
+	const profilesById = new Map(input.settings.profiles.map((profile) => [profile.id, profile]));
+	for (const profile of backup.settings.profiles) {
+		if (!profilesById.has(profile.id)) profilesById.set(profile.id, profile);
+	}
 	const nextSettings = normalizeSettings({
 		...backup.settings,
-		profiles: [...input.settings.profiles, ...backup.settings.profiles],
+		profiles: [...profilesById.values()],
 		activeProfileId: input.settings.activeProfileId
 	});
 	let nextAgentConversations = input.agentConversations;

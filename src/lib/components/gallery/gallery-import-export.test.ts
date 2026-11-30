@@ -34,6 +34,23 @@ function task(id: string, createdAt = 100): TaskRecord {
 }
 
 describe('gallery import/export helpers', () => {
+	test('restoring the same backup keeps existing profile IDs and current credentials without adding copies', () => {
+		const settings = {
+			...DEFAULT_SETTINGS,
+			profiles: [{ ...DEFAULT_SETTINGS.profiles[0], apiKey: 'current-fixture-key' }]
+		};
+		const backup = {
+			tasks: [],
+			settings: { ...settings, profiles: [{ ...settings.profiles[0], apiKey: 'old-fixture-key' }] },
+			agentConversations: []
+		};
+		const input = { backup, tasks: [], settings, agentConversations: [], activeAgentConversationId: null };
+		const first = mergeFullBackupImport(input);
+		const second = mergeFullBackupImport({ ...input, settings: first.settings });
+		expect(second.settings.profiles.length).toBe(1);
+		expect(second.settings.profiles[0].id).toBe(settings.profiles[0].id);
+		expect(second.settings.profiles[0].apiKey).toBe('current-fixture-key');
+	});
 	test('rejects oversized imports before reading the file', async () => {
 		const file = new File([], 'oversized.zip');
 		Object.defineProperty(file, 'size', { value: 129 * 1024 * 1024 });
