@@ -1,3 +1,6 @@
+import type { TaskParams } from './types';
+import { normalizeParams } from './task-storage';
+
 export const CURRENT_SETTINGS_SCHEMA_VERSION = 2;
 
 export type BuiltInApiProvider = 'openai' | 'xai' | 'google';
@@ -74,6 +77,19 @@ export interface FavoriteCollectionSetting {
 	createdAt: number;
 	updatedAt: number;
 }
+export interface GenerationPreset {
+	id: string;
+	name: string;
+	profileId: string;
+	model: string;
+	params: TaskParams;
+}
+
+export interface SavedPrompt {
+	id: string;
+	name: string;
+	text: string;
+}
 export type ZipDownloadRoute =
 	| 'task-card'
 	| 'task-detail-all'
@@ -131,6 +147,8 @@ export interface AppSettings {
 	activeProfileId: string;
 	workspaceRouting: WorkspaceApiRouting;
 	customProviders: CustomProviderDefinition[];
+	savedPrompts: SavedPrompt[];
+	generationPresets: GenerationPreset[];
 	clearInputAfterSubmit: boolean;
 	persistInputOnRestart: boolean;
 	enterSubmit: boolean;
@@ -197,6 +215,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 		agentImageProfileId: null
 	},
 	customProviders: [],
+	savedPrompts: [],
+	generationPresets: [],
 	clearInputAfterSubmit: false,
 	persistInputOnRestart: true,
 	enterSubmit: false,
@@ -259,6 +279,8 @@ export function normalizeSettings(value: unknown): AppSettings {
 		activeProfileId: normalizedActiveProfileId,
 		workspaceRouting: normalizeWorkspaceRouting(record.workspaceRouting, normalizedProfiles, normalizedActiveProfileId),
 		customProviders,
+		savedPrompts: normalizeSavedPrompts(record.savedPrompts),
+		generationPresets: normalizeGenerationPresets(record.generationPresets),
 		clearInputAfterSubmit: getBoolean(record.clearInputAfterSubmit, DEFAULT_SETTINGS.clearInputAfterSubmit),
 		persistInputOnRestart: getBoolean(record.persistInputOnRestart, DEFAULT_SETTINGS.persistInputOnRestart),
 		enterSubmit: getBoolean(record.enterSubmit, DEFAULT_SETTINGS.enterSubmit),
@@ -959,6 +981,35 @@ function parseHttpBaseUrl(value: string): URL | null {
 	} catch {
 		return null;
 	}
+}
+
+function normalizeGenerationPresets(value: unknown): GenerationPreset[] {
+	const presets = new Map<string, GenerationPreset>();
+	for (const item of Array.isArray(value) ? value : []) {
+		if (!isRecord(item) || !isRecord(item.params)) continue;
+		const id = getString(item.id, '');
+		const name = getString(item.name, '');
+		const model = getString(item.model, '');
+		const profileId = getString(item.profileId, '');
+		if (id && name && model && profileId && !presets.has(id)) {
+			presets.set(id, { id, name, model, profileId, params: normalizeParams(item.params) });
+		}
+	}
+	return [...presets.values()];
+}
+
+function normalizeSavedPrompts(value: unknown): SavedPrompt[] {
+	const prompts = new Map<string, SavedPrompt>();
+	if (Array.isArray(value)) {
+		for (const item of value) {
+			if (!isRecord(item)) continue;
+			const id = getString(item.id, '');
+			const name = getString(item.name, '');
+			const text = getString(item.text, '');
+			if (id && name && text && !prompts.has(id)) prompts.set(id, { id, name, text });
+		}
+	}
+	return [...prompts.values()];
 }
 
 function normalizeFavoriteCollectionSettings(value: unknown): FavoriteCollectionSetting[] {

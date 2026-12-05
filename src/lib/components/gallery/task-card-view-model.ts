@@ -53,7 +53,7 @@ export function buildTaskCardViewModel(task: TaskRecord, options: TaskCardViewMo
 		statusClass: getStatusClass(task.status),
 		imageCountRatio: formatImageCountRatio(outputCount, task.params.n),
 		detailText: `${task.params.size} · ${task.params.quality} · ${task.params.output_format} · ${formatTaskTime(task.createdAt)}`,
-		progressText: `${task.status === 'running' ? '等待' : '耗时'} ${elapsedText} · 预计 ${expectedText} · 实际 ${outputCount} 张${partialText}`,
+		progressText: `${task.status === 'queued' ? '排队' : task.status === 'running' ? '等待' : '耗时'} ${elapsedText} · 预计 ${expectedText} · 实际 ${outputCount} 张${partialText}`,
 		runningElapsedText: `生成中 · ${elapsedText}`,
 		runningExpectedText: `预计 ${expectedText}`,
 		runningPartialText: `生成中 · partial ${task.streamPartialImageIds.length} 张`,
@@ -69,6 +69,8 @@ function defaultFormatTaskTime(timestamp: number) {
 }
 
 function getStatusLabel(status: TaskRecord['status']) {
+	if (status === 'queued') return '等待发送';
+	if (status === 'canceled') return '已撤回';
 	if (status === 'running') return '生成中';
 	if (status === 'partial') return '部分完成';
 	if (status === 'error') return '失败';
@@ -77,6 +79,7 @@ function getStatusLabel(status: TaskRecord['status']) {
 
 function getStatusClass(status: TaskRecord['status']) {
 	if (status === 'running') return 'border-blue-200 bg-blue-50 text-blue-700';
+	if (status === 'queued' || status === 'canceled') return 'border-border bg-muted text-muted-foreground';
 	if (status === 'partial') return 'border-amber-200 bg-amber-50 text-amber-700';
 	if (status === 'error') return 'border-red-200 bg-red-50 text-red-700';
 	return 'border-emerald-200 bg-emerald-50 text-emerald-700';

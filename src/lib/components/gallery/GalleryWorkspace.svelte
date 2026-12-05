@@ -27,7 +27,11 @@
 		type AgentResponsesResult
 	} from '$lib/api/agent-runtime';
 	import { runAgentResponsesRequest } from '$lib/api/agent-runner';
-	import { createGalleryTaskController, type GalleryTaskInput } from '$lib/api/gallery-task-controller';
+	import { buildImageProviderRequestGroup } from '$lib/api/provider-adapter';
+	import type { PromptVariant } from '$lib/domain/prompt-template';
+	import ImageComparison, { type ComparisonPair } from './ImageComparison.svelte';
+	import GenerationTools from './GenerationTools.svelte';
+	import { createGalleryTaskController } from '$lib/api/gallery-task-controller';
 	import { runGalleryImageRequestGroup } from '$lib/api/gallery-runner';
 	import {
 		attachAgentOutputTask,
@@ -100,6 +104,7 @@
 		getProfileRequestBlockReason,
 		getTaskReuseProfile,
 		normalizeSettings,
+		type GenerationPreset,
 		type AppSettings,
 		type ApiProfile
 	} from '$lib/domain/settings';
@@ -119,7 +124,12 @@
 		nativeMultipartRequest,
 		nativeMultipartStreamRequest
 	} from '$lib/tauri/http-client';
-	import { deleteStoredInputDraft, loadStoredInputDraft, saveStoredInputDraft } from '$lib/storage/app-store';
+	import {
+		deleteStoredInputDraft,
+		loadStoredInputDraft,
+		saveStoredInputDraft,
+		saveWithLocalFallback
+	} from '$lib/storage/app-store';
 	import {
 		cleanupUnreferencedTaskImageFiles,
 		checkHistoryBackupSize,
@@ -167,6 +177,7 @@
 
 	let appMode = $state<'gallery' | 'agent'>('gallery');
 	let prompt = $state('');
+	let submittingGalleryTask = $state(false);
 	let agentPrompt = $state('');
 	let params = $state<TaskParams>({ ...DEFAULT_PARAMS });
 	let inputImages = $state<InputImage[]>([]);
@@ -178,9 +189,26 @@
 	let canceledAgentRoundIds = $state<string[]>([]);
 	let activeGalleryRequestIds = $state<ActiveTaskRequestIds>({});
 	let activeAgentRequestIds = $state<Record<string, string>>({});
+	let presetModel = $state<string | null>(null);
 	let nextGalleryProfileOverrideId = $state<string | null>(null);
 	let hasHydratedAgentConversations = $state(false);
 	let now = $state(Date.now());
+	let batchFilter = $state('');
+	let batches = $derived.by(() => {
+		const groups = new Map<string, string>();
+		for (const task of tasks) {
+			if (!task.batchId || groups.has(task.batchId)) continue;
+			const suffix = task.variantLabel ? '\n' + task.variantLabel : '';
+			groups.set(
+				task.batchId,
+				suffix && task.prompt.endsWith(suffix) ? task.prompt.slice(0, -suffix.length) : task.prompt
+			);
+		}
+		return groups;
+	});
+	$effect(() => {
+		if (batchFilter && !batches.has(batchFilter)) batchFilter = '';
+	});
 	let searchQuery = $state('');
 	let filterStatus = $state<'all' | TaskRecord['status']>('all');
 	let newCollectionName = $state('');
@@ -198,6 +226,8 @@
 	let showBulkDeleteDialog = $state(false);
 	let showSettings = $state(false);
 	let showSizePicker = $state(false);
+	let comparison = $state<ComparisonPair | null>(null);
+	let compareLoading = $state(false);
 	let showTaskDetail = $state(false);
 	let showMaskEditor = $state(false);
 	let showLightbox = $state(false);
@@ -306,6 +336,7 @@
 	let filteredTasks = $derived(
 		filterGalleryTasks(tasks, {
 			status: filterStatus,
+			batchId: batchFilter,
 			query: searchQuery,
 			favoriteCollectionId: activeFavoriteCollectionId
 		})
@@ -313,6 +344,7 @@
 	let visibleTasks = $derived(
 		getVisibleGalleryTasks(tasks, {
 			status: filterStatus,
+			batchId: batchFilter,
 			query: searchQuery,
 			favoriteCollectionId: activeFavoriteCollectionId,
 			limit: visibleTaskLimit
@@ -350,10 +382,13 @@
 		})
 	);
 	let agentExecutionProfile = $derived(agentDraftExecutionRoute === 'image-profile' ? agentImageProfile : agentProfile);
+	let selectedGalleryProfile = $derived(
+		settings.profiles.find((profile) => profile.id === nextGalleryProfileOverrideId) ?? galleryProfile
+	);
 	let effectiveGalleryProfile = $derived(
-		nextGalleryProfileOverrideId
-			? (settings.profiles.find((profile) => profile.id === nextGalleryProfileOverrideId) ?? galleryProfile)
-			: galleryProfile
+		presetModel && selectedGalleryProfile.id === nextGalleryProfileOverrideId
+			? { ...selectedGalleryProfile, model: presetModel }
+			: selectedGalleryProfile
 	);
 	let composerProfile = $derived(appMode === 'agent' ? agentExecutionProfile : effectiveGalleryProfile);
 	let composerCapabilities = $derived(getProviderCapabilities(composerProfile, settings));
@@ -373,7 +408,10 @@
 			appMode === 'agent' && agentDraftExecutionRoute === 'image-profile' ? 'gallery' : appMode
 		)
 	);
-	let canSubmit = $derived(Boolean(prompt.trim()) && !profileBlockReason);
+	let runningGalleryCount = $derived(
+		tasks.filter((task) => task.sourceMode === 'gallery' && task.status === 'running').length
+	);
+	let canSubmit = $derived(!submittingGalleryTask && Boolean(prompt.trim()) && !profileBlockReason);
 	let canSubmitAgent = $derived(
 		Boolean(agentPrompt.trim()) && (agentDraftExecutionRoute === 'image-profile' || !agentBlockReason)
 	);
@@ -398,6 +436,7 @@
 			!settings.profiles.some((profile) => profile.id === nextGalleryProfileOverrideId)
 		) {
 			nextGalleryProfileOverrideId = null;
+			presetModel = null;
 		}
 	});
 
@@ -415,7 +454,7 @@
 	});
 
 	$effect(() => {
-		const nextKey = `${filterStatus}\n${searchQuery}\n${activeFavoriteCollectionId ?? ''}`;
+		const nextKey = `${batchFilter}\n${filterStatus}\n${searchQuery}\n${activeFavoriteCollectionId ?? ''}`;
 		if (lastTaskFilterKey === nextKey) return;
 		lastTaskFilterKey = nextKey;
 		visibleTaskLimit = TASK_PAGE_SIZE;
@@ -462,7 +501,6 @@
 					if (parsed.params && typeof parsed.params === 'object') params = { ...DEFAULT_PARAMS, ...parsed.params };
 					if (parsed.inputImages) inputImages = parsed.inputImages;
 					if (parsed.mask) mask = parsed.mask;
-					void saveStoredInputDraft({ prompt, params, inputImages, mask });
 				}
 			}
 			draftHydrated = true;
@@ -506,14 +544,19 @@
 				(await loadStoredAgentConversations()) ??
 				normalizeAgentConversations(readLocalStorageJson(localStorage, AGENT_STORAGE_KEY));
 			if (isMounted()) {
-				agentConversations = storedAgentConversations.length ? storedAgentConversations : [createAgentConversation()];
-				activeAgentConversationId = agentConversations[0]?.id ?? null;
+				const liveIds = new Set(agentConversations.map((conversation) => conversation.id));
+				agentConversations = [
+					...agentConversations,
+					...storedAgentConversations.filter((conversation) => !liveIds.has(conversation.id))
+				];
+				if (!agentConversations.length) agentConversations = [createAgentConversation()];
+				activeAgentConversationId ??= agentConversations[0].id;
 				hasHydratedAgentConversations = true;
 			}
 		} catch (err) {
 			if (isMounted()) {
-				agentConversations = [createAgentConversation()];
-				activeAgentConversationId = agentConversations[0]?.id ?? null;
+				if (!agentConversations.length) agentConversations = [createAgentConversation()];
+				activeAgentConversationId ??= agentConversations[0].id;
 				hasHydratedAgentConversations = false;
 				toast.warning('Agent 会话读取失败，已暂停自动保存', {
 					description: err instanceof Error ? err.message : String(err)
@@ -529,17 +572,15 @@
 			void deleteStoredInputDraft();
 			return;
 		}
-		const draft = { prompt, params, inputImages, mask };
-		localStorage.setItem(INPUT_DRAFT_STORAGE_KEY, JSON.stringify(draft));
-		void saveStoredInputDraft(draft).catch((error) => {
+		const draft = { prompt, params: { ...params }, inputImages, mask };
+		void saveWithLocalFallback(INPUT_DRAFT_STORAGE_KEY, draft, saveStoredInputDraft).catch((error) => {
 			toast.error('草稿保存失败', { description: error instanceof Error ? error.message : String(error) });
 		});
 	});
 
 	$effect(() => {
 		if (!hasHydratedAgentConversations) return;
-		localStorage.setItem(AGENT_STORAGE_KEY, JSON.stringify(agentConversations));
-		void saveStoredAgentConversations(agentConversations).catch((error) => {
+		void saveWithLocalFallback(AGENT_STORAGE_KEY, agentConversations, saveStoredAgentConversations).catch((error) => {
 			toast.error('Agent 会话保存失败', { description: error instanceof Error ? error.message : String(error) });
 		});
 	});
@@ -554,7 +595,28 @@
 		});
 	});
 
-	async function submitGeneration() {
+	function applyGenerationPreset(preset: GenerationPreset) {
+		const profile = settings.profiles.find((item) => item.id === preset.profileId);
+		if (!profile) return;
+		nextGalleryProfileOverrideId = profile.id;
+		presetModel = preset.model;
+		params = normalizeParamsForRequest(preset.params, { ...profile, model: preset.model }, 'gallery');
+	}
+
+	function estimateVariantRequests(firstPrompt: string) {
+		const group = buildImageProviderRequestGroup({
+			settings,
+			profile: effectiveGalleryProfile,
+			params: activeParams,
+			prompt: firstPrompt,
+			inputImages,
+			mask
+		});
+		return group.requests.length;
+	}
+
+	async function submitGeneration(variants?: PromptVariant[]) {
+		if (submittingGalleryTask) return;
 		error = null;
 		const trimmedPrompt = prompt.trim();
 		if (!trimmedPrompt) {
@@ -586,48 +648,61 @@
 			return;
 		}
 
-		const taskId = crypto.randomUUID();
 		const taskInputImages = inputImages.map((image) => ({ ...image }));
 		const taskMask = mask ? { ...mask } : null;
 		const taskParams = normalizeParamsForRequest(params, submitProfile, 'gallery');
-		const nextTasks = createRunningTaskSnapshot({
-			taskId,
-			taskPrompt: trimmedPrompt,
-			taskParams,
-			taskInputImages,
-			taskMask,
-			sourceMode: 'gallery',
-			profile: submitProfile
-		});
-		tasks = nextTasks;
-		noteStoredTasksAdded(1);
-		if (nextTasks[0]) await taskPersistence.persistTaskSnapshotNow(nextTasks[0]);
-		toast.info('任务已开始', {
-			description: `预计生成 ${formatExpectedImageCount(taskParams.n)}`
-		});
-
-		void runTaskGeneration(
-			taskId,
-			{
-				settings,
-				profile: submitProfile,
-				...submitProfile,
-				prompt: trimmedPrompt,
-				params: taskParams
-			},
-			taskInputImages,
-			taskMask
+		const batchId = variants ? crypto.randomUUID() : null;
+		const entries = variants ?? [{ label: '', prompt: trimmedPrompt }];
+		if (!entries.length) return;
+		const requestSettings = $state.snapshot(settings);
+		const profile = { ...submitProfile };
+		const submitted = entries.map(
+			(entry): TaskRecord => ({
+				...createRunningTask({
+					taskId: crypto.randomUUID(),
+					taskPrompt: entry.prompt,
+					taskParams,
+					taskInputImages,
+					taskMask,
+					sourceMode: 'gallery',
+					profile
+				}),
+				status: 'queued',
+				batchId,
+				variantLabel: entry.label || null
+			})
 		);
+		submittingGalleryTask = true;
+		tasks = [...submitted, ...tasks];
+		noteStoredTasksAdded(submitted.length);
+		toast.info(batchId ? `已提交 ${submitted.length} 个变体` : '任务已提交');
 		nextGalleryProfileOverrideId = null;
-
+		presetModel = null;
 		if (settings.clearInputAfterSubmit) {
 			prompt = '';
 			inputImages = [];
 			mask = null;
 		}
+		try {
+			await Promise.all(
+				submitted.map((task) =>
+					galleryTasks.enqueue({
+						taskId: task.id,
+						settings: requestSettings,
+						profile,
+						prompt: task.prompt,
+						params: taskParams,
+						inputImages: taskInputImages,
+						mask: taskMask
+					})
+				)
+			);
+		} finally {
+			submittingGalleryTask = false;
+		}
 	}
 
-	async function submitAgentMessage() {
+	function submitAgentMessage() {
 		error = null;
 		const trimmedPrompt = agentPrompt.trim();
 		if (!trimmedPrompt) {
@@ -639,7 +714,7 @@
 			openSettings();
 			return;
 		}
-		await startAgentRound({
+		startAgentRound({
 			prompt: trimmedPrompt,
 			inputImages: inputImages.map((image) => ({ ...image })),
 			mask: mask ? { ...mask } : null,
@@ -648,7 +723,7 @@
 		agentPrompt = '';
 	}
 
-	async function startAgentRound(input: {
+	function startAgentRound(input: {
 		prompt: string;
 		inputImages: InputImage[];
 		mask: MaskDraft | null;
@@ -716,15 +791,6 @@
 
 	function createRunningTaskSnapshot(input: RunningTaskInput) {
 		return [createRunningTask(input), ...tasks];
-	}
-
-	function runTaskGeneration(
-		taskId: string,
-		requestInput: Pick<GalleryTaskInput, 'settings' | 'profile' | 'prompt' | 'params'>,
-		taskInputImages: InputImage[],
-		taskMask: MaskDraft | null
-	) {
-		return galleryTasks.run({ taskId, ...requestInput, inputImages: taskInputImages, mask: taskMask });
 	}
 
 	type AgentRoundExecutionInput = {
@@ -1361,6 +1427,7 @@
 	}
 
 	function cancelGalleryTaskRequests(taskIds: string[]) {
+		galleryTasks.discardPending(taskIds);
 		const result = takeTaskRequestIds(activeGalleryRequestIds, taskIds);
 		activeGalleryRequestIds = result.activeRequestIds;
 		for (const requestId of result.requestIds) void cancelNativeRequest(requestId).catch(() => undefined);
@@ -1377,6 +1444,7 @@
 		mask = task.mask ? { ...task.mask } : null;
 		const reuseProfile = getTaskReuseProfile(settings, task);
 		nextGalleryProfileOverrideId = reuseProfile?.id ?? null;
+		presetModel = null;
 		if (reuseProfile) {
 			toast.info('已恢复任务参数', { description: `下次生成将临时使用 ${reuseProfile.name}` });
 		}
@@ -1722,6 +1790,44 @@
 		}
 	}
 
+	async function compareSelectedTasks() {
+		if (compareLoading || selectedTaskIds.length !== 2) return;
+		const selected = selectedTaskIds.map((id) => tasks.find((task) => task.id === id));
+		const [left, right] = selected;
+		if (!left || !right) return;
+		compareLoading = true;
+		try {
+			const [a, b] = await taskMedia.resolveMany([left, right]);
+			if (!a.images.length || !b.images.length) throw new Error('请选择两项已有输出图的任务');
+			comparison = [
+				{ label: a.prompt, images: a.images, index: 0 },
+				{ label: b.prompt, images: b.images, index: 0 }
+			];
+		} catch (err) {
+			toast.error('图片对比失败', { description: err instanceof Error ? err.message : String(err) });
+		} finally {
+			compareLoading = false;
+		}
+	}
+
+	function compareTaskImages(task: TaskRecord, index: number) {
+		const inputs = task.inputImages.map((image) => image.dataUrl);
+		showTaskDetail = false;
+		comparison = [
+			inputs.length
+				? {
+						label: '参考原图',
+						images: inputs,
+						index: Math.max(
+							0,
+							task.inputImages.findIndex((image) => image.id === task.mask?.targetImageId)
+						)
+					}
+				: { label: '输出图 A', images: task.images, index: index === 0 ? 1 : 0 },
+			{ label: '输出图 B', images: task.images, index }
+		];
+	}
+
 	function openTask(task: TaskRecord) {
 		if (task.storedMedia) {
 			void taskMedia.withMedia(task, openTask);
@@ -1937,6 +2043,8 @@
 	}
 
 	function getStatusLabel(status: TaskRecord['status']) {
+		if (status === 'queued') return '等待发送';
+		if (status === 'canceled') return '已撤回';
 		if (status === 'running') return '生成中';
 		if (status === 'partial') return '部分完成';
 		if (status === 'error') return '失败';
@@ -2380,6 +2488,26 @@
 	<title>ImagePort</title>
 </svelte:head>
 
+{#snippet galleryComposerTools()}
+	<GenerationTools
+		{tasks}
+		{runningGalleryCount}
+		{prompt}
+		profile={effectiveGalleryProfile}
+		profiles={settings.profiles}
+		params={activeParams}
+		presets={settings.generationPresets}
+		onPresetsChange={(generationPresets) => (settings = { ...settings, generationPresets })}
+		onApply={applyGenerationPreset}
+		onWithdraw={(id) => galleryTasks.withdraw(id)}
+		onOpenTask={openTask}
+		onSubmitVariants={(variants) => void submitGeneration(variants)}
+		canBatch={canSubmit && Boolean(effectiveGalleryProfile.apiKey.trim())}
+		blockReason={profileBlockReason ?? (!effectiveGalleryProfile.apiKey.trim() ? '请先在设置中配置 API Key' : '')}
+		estimateRequests={estimateVariantRequests}
+	/>
+{/snippet}
+
 {#snippet workspaceComposer(embedded: boolean)}
 	<GalleryComposer
 		{appMode}
@@ -2404,6 +2532,8 @@
 		{nextGalleryProfileOverrideId}
 		{canSubmit}
 		{canSubmitAgent}
+		{submittingGalleryTask}
+		galleryTools={galleryComposerTools}
 		maxInputImages={composerCapabilities.maxInputImages}
 		maxOutputImages={composerCapabilities.maxOutputImages}
 		qualityOptions={composerCapabilities.qualityOptions}
@@ -2417,6 +2547,7 @@
 		maskSupported={composerCapabilities.supportsMask}
 		maskUnsupportedReason={composerCapabilities.maskUnsupportedReason}
 		onSubmit={() => void (appMode === 'agent' ? submitAgentMessage() : submitGeneration())}
+		onSavedPromptsChange={(savedPrompts) => (settings = { ...settings, savedPrompts })}
 		onPaste={handlePaste}
 		onOpenFilePicker={openFilePicker}
 		onOpenSizePicker={() => (showSizePicker = true)}
@@ -2508,12 +2639,20 @@
 			<div class="mx-auto max-w-7xl">
 				<div data-no-drag-select class="sticky top-0 z-20 bg-background/95 pt-5 pb-4 backdrop-blur">
 					<div class="flex gap-3">
+						{#if batches.size}
+							<Select aria-label="变体批次" class="h-10 w-36 shrink-0" bind:value={batchFilter}>
+								<option value="">全部批次</option>
+								{#each [...batches] as [id, name]}<option value={id}>{name} · {id.slice(0, 6)}</option>{/each}
+							</Select>
+						{/if}
 						<div class="relative w-32 shrink-0">
 							<Select bind:value={filterStatus} name="filterStatus" class="h-10 rounded-lg">
 								<option value="all">全部状态</option>
 								<option value="done">已完成</option>
 								<option value="partial">部分完成</option>
+								<option value="queued">等待发送</option>
 								<option value="running">生成中</option>
+								<option value="canceled">已撤回</option>
 								<option value="error">失败</option>
 							</Select>
 						</div>
@@ -2634,6 +2773,10 @@
 					{#if selectionMode || selectedTaskIds.length > 0}
 						<TaskSelectionBar
 							selectedCount={selectedTaskIds.length}
+							canCompare={!compareLoading &&
+								selectedTaskIds.length === 2 &&
+								selectedDownloadableTasks.filter((task) => getTaskOutputCount(task) > 0).length === 2}
+							onCompare={compareSelectedTasks}
 							downloadableCount={selectedDownloadableTasks.length}
 							visibleCount={visibleTasks.length}
 							canDownloadZip={isZipRouteEnabled('task-selection')}
@@ -2812,8 +2955,11 @@
 		onEditMask={editOutputWithMask}
 		onOpenLightbox={(task, index) => openTaskLightbox(task, index)}
 		onOpenInputLightbox={openTaskInputLightbox}
+		onCompare={compareTaskImages}
 		onCopyImage={copyImage}
 	/>
+	{#if comparison}<ImageComparison pair={comparison} onClose={() => (comparison = null)} />{/if}
+
 	<GalleryLightbox
 		bind:open={showLightbox}
 		images={lightboxImages}

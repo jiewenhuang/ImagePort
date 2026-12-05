@@ -195,7 +195,7 @@ function normalizeTask(value: unknown): TaskRecord | null {
 	if (!id || !prompt) return null;
 	const createdAt = getNumber(value.createdAt, Date.now());
 	const status = normalizeTaskStatus(value.status);
-	const wasRunning = status === 'running';
+	const wasRunning = status === 'running' || status === 'queued';
 
 	return {
 		id,
@@ -207,7 +207,14 @@ function normalizeTask(value: unknown): TaskRecord | null {
 		thumbnailImages: normalizeStringArray(value.thumbnailImages),
 		...(isStoredTaskMedia(value.storedMedia) ? { storedMedia: value.storedMedia } : {}),
 		status: wasRunning ? 'error' : status,
-		error: wasRunning ? '任务在应用关闭或刷新时中断' : getNullableString(value.error),
+		batchId: getNullableString(value.batchId),
+		variantLabel: getNullableString(value.variantLabel),
+		error:
+			status === 'queued'
+				? '应用关闭或刷新，排队任务未发送'
+				: wasRunning
+					? '任务在应用关闭或刷新时中断'
+					: getNullableString(value.error),
 		createdAt,
 		finishedAt: wasRunning ? createdAt : getNullableNumber(value.finishedAt),
 		failureCount: getNumber(value.failureCount, 0),
@@ -234,7 +241,7 @@ function normalizeTask(value: unknown): TaskRecord | null {
 	};
 }
 
-function normalizeParams(value: unknown): TaskParams {
+export function normalizeParams(value: unknown): TaskParams {
 	const record = isRecord(value) ? value : {};
 	return {
 		size: getString(record.size, DEFAULT_PARAMS.size),
@@ -274,7 +281,15 @@ function normalizeMask(value: unknown): MaskDraft | null {
 }
 
 function normalizeTaskStatus(value: unknown): TaskRecord['status'] {
-	if (value === 'running' || value === 'done' || value === 'partial' || value === 'error') return value;
+	if (
+		value === 'queued' ||
+		value === 'canceled' ||
+		value === 'running' ||
+		value === 'done' ||
+		value === 'partial' ||
+		value === 'error'
+	)
+		return value;
 	return 'done';
 }
 

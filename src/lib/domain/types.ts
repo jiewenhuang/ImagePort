@@ -112,7 +112,9 @@ export interface TaskRecord {
 	thumbnailImages?: string[];
 	/** Present only while this history record contains previews rather than original media. */
 	storedMedia?: StoredTaskMedia;
-	status: 'running' | 'done' | 'partial' | 'error';
+	status: 'queued' | 'running' | 'done' | 'partial' | 'error' | 'canceled';
+	batchId?: string | null;
+	variantLabel?: string | null;
 	error: string | null;
 	createdAt: number;
 	finishedAt: number | null;

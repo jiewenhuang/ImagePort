@@ -16,6 +16,14 @@ export interface InputDraftSnapshot {
 
 let storePromise: Promise<Store | null> | null = null;
 
+export async function saveWithLocalFallback<T>(key: string, value: T, saveNative: (value: T) => Promise<boolean>) {
+	if (canUseTauriPlugins() && (await saveNative(value))) {
+		localStorage.removeItem(key);
+	} else {
+		localStorage.setItem(key, JSON.stringify(value));
+	}
+}
+
 async function getAppStore(): Promise<Store | null> {
 	if (!canUseTauriPlugins()) return null;
 	storePromise ??= load(STORE_PATH, { defaults: {}, autoSave: 100 });

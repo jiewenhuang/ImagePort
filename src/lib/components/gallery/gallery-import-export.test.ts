@@ -122,6 +122,10 @@ describe('gallery import/export helpers', () => {
 	test('reads full backup imports and keeps parent-owned merge results explicit', async () => {
 		const backupSettings: AppSettings = {
 			...DEFAULT_SETTINGS,
+			savedPrompts: [
+				{ id: 'light', name: '光线', text: '旧版光线' },
+				{ id: 'color', name: '配色', text: '暖色调' }
+			],
 			profiles: [{ ...DEFAULT_SETTINGS.profiles[0], id: 'backup-profile', name: 'Backup Profile' }],
 			activeProfileId: 'backup-profile'
 		};
@@ -133,10 +137,11 @@ describe('gallery import/export helpers', () => {
 			now: new Date('2026-06-11T08:09:10Z')
 		});
 		const parsed = await readFullBackupImportFile(new File([backup.blob], 'backup.zip'));
+		const livePrompt = { id: 'light', name: '光线', text: '柔和侧光' };
 		const result = mergeFullBackupImport({
 			backup: parsed,
 			tasks: [task('existing', 100)],
-			settings: DEFAULT_SETTINGS,
+			settings: { ...DEFAULT_SETTINGS, savedPrompts: [livePrompt] },
 			agentConversations: [],
 			activeAgentConversationId: null
 		});
@@ -146,6 +151,7 @@ describe('gallery import/export helpers', () => {
 		expect(result.summary.tasks.map((item) => item.id)).toEqual(['imported', 'existing']);
 		expect(result.settings.profiles.some((profile) => profile.id === 'backup-profile')).toBe(true);
 		expect(result.settings.activeProfileId).toBe(DEFAULT_SETTINGS.activeProfileId);
+		expect(result.settings.savedPrompts).toEqual([livePrompt, backupSettings.savedPrompts[1]]);
 		expect(result.activeAgentConversationId).toBe(null);
 	});
 

@@ -6,6 +6,7 @@ export const TASK_PAGE_SIZE = 24;
 export interface GalleryTaskFilter {
 	status: 'all' | TaskRecord['status'];
 	query: string;
+	batchId?: string;
 	favoriteOnly?: boolean;
 	favoriteCollectionId?: string | null;
 }
@@ -28,6 +29,7 @@ export interface TaskViewportBottomPaddingOptions {
 export function filterGalleryTasks(tasks: TaskRecord[], filter: GalleryTaskFilter): TaskRecord[] {
 	const query = filter.query.trim().toLowerCase();
 	return tasks.filter((task) => {
+		if (filter.batchId && task.batchId !== filter.batchId) return false;
 		if (filter.status !== 'all' && task.status !== filter.status) return false;
 		if (filter.favoriteOnly && !task.isFavorite) return false;
 		if (filter.favoriteCollectionId) {

@@ -70,4 +70,14 @@ describe('image workspace settings migration', () => {
 		const safe = buildExportedSettings(expected, false);
 		expect(safe.settings.profiles.every((profile) => profile.apiKey === '')).toBe(true);
 	});
+
+	test('restores valid saved prompts and keeps multiline text in settings exports', () => {
+		const item = { id: 'light', name: '柔光', text: '柔和侧光\n保留阴影' };
+		const settings = normalizeSettings({
+			savedPrompts: [item, null, { ...item, name: '重复 ID' }, { ...item, id: 'empty', text: '   ' }]
+		});
+		expect(normalizeSettings(legacySettings).savedPrompts).toEqual([]);
+		expect(settings.savedPrompts).toEqual([item]);
+		expect(parseImportedSettings(JSON.stringify(buildExportedSettings(settings, false))).savedPrompts).toEqual([item]);
+	});
 });
