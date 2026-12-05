@@ -6,6 +6,8 @@
 
 	let {
 		selectedCount,
+		canCompare,
+		onCompare,
 		downloadableCount,
 		visibleCount,
 		canDownloadZip,
@@ -17,6 +19,8 @@
 		onClear
 	}: {
 		selectedCount: number;
+		canCompare: boolean;
+		onCompare: () => void;
 		downloadableCount: number;
 		visibleCount: number;
 		canDownloadZip: boolean;
@@ -38,6 +42,7 @@
 		<Badge variant="secondary">可下载 {downloadableCount}</Badge>
 	</div>
 	<div class="flex flex-wrap items-center gap-2">
+		<Button type="button" variant="outline" size="sm" onclick={onCompare} disabled={!canCompare}>对比图片</Button>
 		<Button type="button" variant="outline" size="sm" onclick={onSelectAll} disabled={!visibleCount}>全选当前</Button>
 		<Button type="button" variant="outline" size="sm" onclick={onInvert} disabled={!visibleCount}>反选</Button>
 		{#if canDownloadZip}

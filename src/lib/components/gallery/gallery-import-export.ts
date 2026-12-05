@@ -116,6 +116,8 @@ export function mergeFullBackupImport(input: FullBackupImportInput): FullBackupI
 	}
 	const nextSettings = normalizeSettings({
 		...backup.settings,
+		generationPresets: [...input.settings.generationPresets, ...backup.settings.generationPresets],
+		savedPrompts: [...input.settings.savedPrompts, ...backup.settings.savedPrompts],
 		profiles: [...profilesById.values()],
 		activeProfileId: input.settings.activeProfileId
 	});

@@ -16,6 +16,7 @@
 	import * as AlertDialog from '$lib/components/ui/alert-dialog';
 	import ImageActionContextMenu from './ImageActionContextMenu.svelte';
 	import { saveDataUrlToFile } from '$lib/storage/native-download';
+	import { extensionFromDataUrl } from '$lib/domain/download';
 	import type { OutputImageCount, TaskRecord } from '$lib/domain/types';
 	import { toast } from 'svelte-sonner';
 
@@ -29,6 +30,7 @@
 		onUseAsReference,
 		onEditMask,
 		onOpenLightbox,
+		onCompare,
 		onOpenInputLightbox,
 		onCopyImage,
 		canDownloadAll = true,
@@ -47,6 +49,7 @@
 		onUseAsReference: (task: TaskRecord, imageIndex: number) => void | Promise<void>;
 		onEditMask: (task: TaskRecord, imageIndex: number) => void | Promise<void>;
 		onOpenLightbox: (task: TaskRecord, imageIndex: number) => void;
+		onCompare: (task: TaskRecord, index: number) => void;
 		onOpenInputLightbox: (task: TaskRecord, imageIndex: number) => void;
 		onCopyImage: (src: string) => void | Promise<void>;
 	} = $props();
@@ -106,12 +109,6 @@
 		event.preventDefault();
 		event.stopPropagation();
 		selectNextImage();
-	}
-
-	function extensionFromDataUrl(src: string) {
-		if (src.startsWith('data:image/jpeg')) return 'jpg';
-		if (src.startsWith('data:image/webp')) return 'webp';
-		return 'png';
 	}
 
 	function formatDuration(ms: number) {
@@ -186,6 +183,9 @@
 						{selectedIndex + 1}/{previewImages.length || 1}
 					</div>
 					<div class="flex items-center gap-1.5">
+						{#if task.images.length && (task.inputImages.length || task.images.length > 1)}
+							<Button size="sm" variant="outline" onclick={() => onCompare(task, selectedIndex)}>对比图片</Button>
+						{/if}
 						<Button
 							variant={task.isFavorite ? 'secondary' : 'ghost'}
 							size="icon-sm"
@@ -276,7 +276,15 @@
 							{/if}
 						</div>
 					{:else}
-						<div class="text-muted-foreground">没有可预览的图片</div>
+						<div class="text-muted-foreground">
+							{task.status === 'queued'
+								? '等待发送'
+								: task.status === 'running'
+									? '等待生成结果'
+									: task.status === 'canceled'
+										? '已撤回'
+										: '没有可预览的图片'}
+						</div>
 					{/if}
 				</div>
 			</div>
@@ -314,7 +322,9 @@
 							{/if}
 						</div>
 						<div>
-							<div class="text-muted-foreground">{task.status === 'running' ? '等待' : '耗时'}</div>
+							<div class="text-muted-foreground">
+								{task.status === 'queued' ? '排队' : task.status === 'running' ? '等待' : '耗时'}
+							</div>
 							<Badge variant="outline" class="mt-1">{formatDuration(getElapsedMs(task))}</Badge>
 						</div>
 					</div>

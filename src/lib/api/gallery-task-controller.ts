@@ -24,9 +24,56 @@ interface GalleryTaskControllerOptions {
 	onSaveError(taskId: string, message: string): void;
 }
 
+export const GALLERY_TASK_CONCURRENCY = 2;
+
 export function createGalleryTaskController(options: GalleryTaskControllerOptions) {
 	const active = new Map<string, object>();
 	let disposed = false;
+
+	// Map insertion order is the submission order. Only dispatch a job after its initial save settles.
+	const pending = new Map<string, { input: GalleryTaskInput; ready: boolean }>();
+	let slotsInUse = 0;
+
+	function pump() {
+		while (!disposed && slotsInUse < GALLERY_TASK_CONCURRENCY && pending.size) {
+			const job = pending.values().next().value!;
+			if (!job.ready) return;
+			const id = job.input.taskId;
+			pending.delete(id);
+			if (options.getTask(id)?.status !== 'queued') continue;
+			options.updateTask(id, (task) => ({ ...task, status: 'running' }));
+			const started = options.getTask(id);
+			if (started) void save(started);
+			slotsInUse++;
+			void run(job.input).finally(() => {
+				slotsInUse--;
+				pump();
+			});
+		}
+	}
+
+	async function enqueue(input: GalleryTaskInput) {
+		const task = options.getTask(input.taskId);
+		if (disposed || task?.status !== 'queued' || pending.has(task.id)) return;
+		const job = { input, ready: false };
+		pending.set(task.id, job);
+		await save(task);
+		job.ready = true;
+		pump();
+	}
+
+	function withdraw(id: string) {
+		if (!pending.delete(id)) return;
+		options.updateTask(id, (task) => ({ ...task, status: 'canceled', finishedAt: Date.now() }));
+		const task = options.getTask(id);
+		if (task) void save(task);
+		pump();
+	}
+
+	function discardPending(ids: string[]) {
+		for (const id of ids) pending.delete(id);
+		pump();
+	}
 
 	async function save(task: TaskRecord): Promise<boolean> {
 		try {
@@ -97,9 +144,10 @@ export function createGalleryTaskController(options: GalleryTaskControllerOption
 
 	function dispose() {
 		disposed = true;
+		pending.clear();
 		options.cancelRequests([...active.keys()]);
 		active.clear();
 	}
 
-	return { run, dispose };
+	return { run, enqueue, withdraw, discardPending, dispose };
 }

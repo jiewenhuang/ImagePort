@@ -148,7 +148,7 @@
 			</div>
 		{:else}
 			<div class="text-muted-foreground absolute inset-0 flex items-center justify-center px-4 text-center text-sm">
-				{task.error ?? '没有图片'}
+				{task.status === 'queued' ? '等待发送' : task.status === 'canceled' ? '已撤回' : (task.error ?? '没有图片')}
 			</div>
 		{/if}
 		<span class={`absolute top-2 right-2 rounded-full border px-2 py-0.5 text-xs ${viewModel.statusClass}`}>
@@ -167,6 +167,7 @@
 	</div>
 	<div class="space-y-3 p-3">
 		<div>
+			{#if task.variantLabel}<p class="text-muted-foreground truncate text-xs">变体 · {task.variantLabel}</p>{/if}
 			<p class="line-clamp-2 text-sm font-medium">{task.prompt}</p>
 			<p class="text-muted-foreground mt-1 text-xs">{viewModel.detailText}</p>
 			<p class="text-muted-foreground mt-1 text-xs">{viewModel.progressText}</p>
