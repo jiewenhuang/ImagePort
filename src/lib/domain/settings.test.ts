@@ -562,7 +562,12 @@ describe('getTaskReuseProfile', () => {
 			]
 		});
 
-		expect(getTaskReuseProfile(settings, { apiProfileId: 'source' })?.id).toBe('source');
+		expect(getTaskReuseProfile(settings, { apiProfileId: 'source' })?.model).toBe('source-model');
+		expect(getTaskReuseProfile(settings, { apiProfileId: 'source', model: 'preset-model' })).toEqual({
+			...settings.profiles[1],
+			model: 'preset-model'
+		});
+		expect(settings.profiles[1].model).toBe('source-model');
 	});
 
 	test('falls back to provider, mode, and model when profile id is gone', () => {

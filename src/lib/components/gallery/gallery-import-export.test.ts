@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { rejects } from 'node:assert/strict';
 import { createEmptyTaskMetadata, DEFAULT_PARAMS, type TaskRecord } from '$lib/domain/types';
-import { DEFAULT_SETTINGS, type AppSettings } from '$lib/domain/settings';
+import { DEFAULT_SETTINGS, normalizeSettings, type AppSettings } from '$lib/domain/settings';
 import { createZipBlob, readStoredZipEntries } from '$lib/domain/zip';
 import { createTaskMediaController } from '$lib/storage/task-media-controller';
 import { createTaskImportSummary } from '$lib/domain/task-storage';
@@ -51,6 +51,100 @@ describe('gallery import/export helpers', () => {
 		expect(second.settings.profiles[0].id).toBe(settings.profiles[0].id);
 		expect(second.settings.profiles[0].apiKey).toBe('current-fixture-key');
 	});
+	for (const [label, change, expected] of [
+		['different address', { baseUrl: 'https://backup.example/v1' }, null],
+		['different protocol', { apiMode: 'responses', apiProtocol: 'openai-responses' }, null],
+		['different credentials only', { apiKey: 'backup-key' }, 'openai-default'],
+		['trailing slash', { baseUrl: 'https://api.openai.com/v1/' }, 'openai-default']
+	] as const) {
+		test(`checks imported preset bindings: ${label}`, () => {
+			const profile = DEFAULT_SETTINGS.profiles[0];
+			const preset = {
+				id: 'imported',
+				name: 'Imported',
+				profileId: profile.id,
+				model: 'preset-model',
+				params: DEFAULT_PARAMS
+			};
+			const localPreset = { ...preset, id: 'local' };
+			const settings = normalizeSettings({ ...DEFAULT_SETTINGS, generationPresets: [localPreset] });
+			const input = {
+				settings,
+				agentConversations: [],
+				activeAgentConversationId: null,
+				tasks: [],
+				backup: {
+					tasks: [],
+					agentConversations: [],
+					settings: normalizeSettings({
+						profiles: [{ ...profile, ...change }],
+						generationPresets: [preset]
+					})
+				}
+			};
+			const result = mergeFullBackupImport(input);
+			expect(result.presetsNeedingConnection).toBe(expected ? 0 : 1);
+			expect(result.settings.profiles[0]).toEqual(settings.profiles[0]);
+			expect(normalizeSettings(JSON.parse(JSON.stringify(result.settings))).generationPresets).toEqual([
+				localPreset,
+				{ ...preset, profileId: expected }
+			]);
+			const rebound = { ...result.settings, generationPresets: [localPreset, { ...preset, profileId: profile.id }] };
+			expect(mergeFullBackupImport({ ...input, settings: rebound }).settings.generationPresets).toEqual(
+				rebound.generationPresets
+			);
+		});
+	}
+	test('retains local custom routes and unbinds presets whose custom submission route changed', () => {
+		const profile = { ...DEFAULT_SETTINGS.profiles[0], provider: 'custom-demo', apiProtocol: 'custom' };
+		const provider = { id: 'custom-demo', name: 'Custom', submit: { path: 'local-route' } };
+		const preset = { id: 'p', name: 'Preset', profileId: profile.id, model: 'm', params: DEFAULT_PARAMS };
+		const settings = normalizeSettings({ profiles: [profile], customProviders: [provider] });
+		const result = mergeFullBackupImport({
+			settings,
+			tasks: [],
+			agentConversations: [],
+			activeAgentConversationId: null,
+			backup: {
+				tasks: [],
+				agentConversations: [],
+				settings: normalizeSettings({
+					profiles: [profile],
+					customProviders: [{ ...provider, submit: { path: 'backup-route' } }],
+					generationPresets: [preset]
+				})
+			}
+		});
+		expect(result.settings.customProviders).toEqual(settings.customProviders);
+		expect(result.settings.generationPresets[0].profileId).toBe(null);
+	});
+
+	test('keeps an orphaned preset unbound even if its missing source ID exists locally', () => {
+		const profile = DEFAULT_SETTINGS.profiles[0];
+		const preset = {
+			id: 'orphan',
+			name: 'Orphan',
+			profileId: profile.id,
+			model: 'orphan-model',
+			params: DEFAULT_PARAMS
+		};
+		const result = mergeFullBackupImport({
+			settings: DEFAULT_SETTINGS,
+			tasks: [],
+			agentConversations: [],
+			activeAgentConversationId: null,
+			backup: {
+				tasks: [],
+				agentConversations: [],
+				settings: normalizeSettings({
+					profiles: [{ ...profile, id: 'other' }],
+					generationPresets: [preset]
+				})
+			}
+		});
+		expect(result.settings.generationPresets[0].profileId).toBe(null);
+	});
+
 	test('rejects oversized imports before reading the file', async () => {
 		const file = new File([], 'oversized.zip');
 		Object.defineProperty(file, 'size', { value: 129 * 1024 * 1024 });
@@ -122,6 +216,10 @@ describe('gallery import/export helpers', () => {
 	test('reads full backup imports and keeps parent-owned merge results explicit', async () => {
 		const backupSettings: AppSettings = {
 			...DEFAULT_SETTINGS,
+			savedPrompts: [
+				{ id: 'light', name: '光线', text: '旧版光线' },
+				{ id: 'color', name: '配色', text: '暖色调' }
+			],
 			profiles: [{ ...DEFAULT_SETTINGS.profiles[0], id: 'backup-profile', name: 'Backup Profile' }],
 			activeProfileId: 'backup-profile'
 		};
@@ -133,10 +231,11 @@ describe('gallery import/export helpers', () => {
 			now: new Date('2026-06-11T08:09:10Z')
 		});
 		const parsed = await readFullBackupImportFile(new File([backup.blob], 'backup.zip'));
+		const livePrompt = { id: 'light', name: '光线', text: '柔和侧光' };
 		const result = mergeFullBackupImport({
 			backup: parsed,
 			tasks: [task('existing', 100)],
-			settings: DEFAULT_SETTINGS,
+			settings: { ...DEFAULT_SETTINGS, savedPrompts: [livePrompt] },
 			agentConversations: [],
 			activeAgentConversationId: null
 		});
@@ -146,6 +245,7 @@ describe('gallery import/export helpers', () => {
 		expect(result.summary.tasks.map((item) => item.id)).toEqual(['imported', 'existing']);
 		expect(result.settings.profiles.some((profile) => profile.id === 'backup-profile')).toBe(true);
 		expect(result.settings.activeProfileId).toBe(DEFAULT_SETTINGS.activeProfileId);
+		expect(result.settings.savedPrompts).toEqual([livePrompt, backupSettings.savedPrompts[1]]);
 		expect(result.activeAgentConversationId).toBe(null);
 	});
 

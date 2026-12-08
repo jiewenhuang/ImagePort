@@ -40,10 +40,25 @@ export function createSafeDownloadFileName(value: string, maxLength = 64): strin
 	return normalized || 'imageport';
 }
 
-export function extensionFromDataUrl(dataUrl: string): 'png' | 'jpg' | 'webp' {
-	if (dataUrl.startsWith('data:image/jpeg')) return 'jpg';
-	if (dataUrl.startsWith('data:image/webp')) return 'webp';
-	return 'png';
+const IMAGE_EXTENSIONS = new Map([
+	['image/png', 'png'],
+	['image/jpeg', 'jpg'],
+	['image/webp', 'webp'],
+	['image/gif', 'gif']
+]);
+
+function knownImageExtension(dataUrl: string) {
+	const mime = /^data:([^;,]+)[;,]/i.exec(dataUrl)?.[1].toLowerCase();
+	return mime && IMAGE_EXTENSIONS.get(mime);
+}
+
+export function extensionFromDataUrl(dataUrl: string) {
+	return knownImageExtension(dataUrl) || 'png';
+}
+
+export function imageDownloadFileName(stem: string, dataUrl: string) {
+	const ext = knownImageExtension(dataUrl);
+	return ext ? `${stem}.${ext}` : stem;
 }
 
 export function dataUrlToDownloadBytes(dataUrl: string): Uint8Array {

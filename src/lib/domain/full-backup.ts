@@ -163,7 +163,9 @@ export function imageBytesToDataUrl(bytes: Uint8Array, path: string): string {
 			? 'image/jpeg'
 			: path.endsWith('.webp')
 				? 'image/webp'
-				: 'image/png';
+				: path.endsWith('.gif')
+					? 'image/gif'
+					: 'image/png';
 	let binary = '';
 	for (const byte of bytes) binary += String.fromCharCode(byte);
 	return `data:${mime};base64,${btoa(binary)}`;

@@ -151,3 +151,78 @@ describe('gallery task lifecycle', () => {
 		expect(harness.getCounts()).toEqual({ saves: 0, notifications: 0, releases: 1 });
 	});
 });
+
+test('dispatches saved tasks in FIFO order with two slots and never sends a withdrawn task', async () => {
+	const tasks = new Map<string, TaskRecord>();
+	const starts: string[] = [];
+	const saved = new Map<string, () => void>();
+	const finish = new Map<string, () => void>();
+	const runningWrite = Promise.withResolvers<boolean>();
+	const reachedRunning = Promise.withResolvers<void>();
+	const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+	const controller = createGalleryTaskController({
+		getTask: (id) => tasks.get(id),
+		updateTask: (id, update) => {
+			tasks.set(id, update(tasks.get(id)!));
+		},
+		persistTask: async (task) => {
+			if (task.status === 'queued') await new Promise<void>((resolve) => saved.set(task.id, resolve));
+			if (task.status === 'running' && task.id === 'a') {
+				reachedRunning.resolve();
+				return runningWrite.promise;
+			}
+			if (task.status === 'running' && task.id === 'e') return false;
+			return true;
+		},
+		runRequest: async ({ taskId }) => {
+			starts.push(taskId);
+			await new Promise<void>((resolve) => finish.set(taskId, resolve));
+			return summarizeImageRequestGroup([{ status: 'fulfilled', value: { images: ['result'] } }]);
+		},
+		createRequestId: (id) => id,
+		persistPartial() {},
+		releaseRequests() {},
+		cancelRequests() {},
+		onComplete() {},
+		onError() {},
+		onSaveError() {}
+	});
+	const ids = ['a', 'b', 'c', 'd', 'e', 'f'];
+	const enqueues = ids.map((id) => {
+		tasks.set(id, {
+			...createRunningTask({
+				taskId: id,
+				taskPrompt: id,
+				taskParams: input.params,
+				taskInputImages: [],
+				taskMask: null,
+				sourceMode: 'gallery',
+				profile: input.profile
+			}),
+			status: 'queued'
+		});
+		return controller.enqueue({ ...input, taskId: id });
+	});
+	for (const id of ids.slice(1)) saved.get(id)!();
+	await Promise.all(enqueues.slice(1));
+	expect(starts).toEqual([]);
+	saved.get('a')!();
+	await enqueues[0];
+	await reachedRunning.promise;
+	expect(starts).toEqual([]);
+	runningWrite.resolve(true);
+	await tick();
+	expect(starts).toEqual(['a', 'b']);
+	controller.withdraw('c');
+	expect(tasks.get('c')?.status).toBe('canceled');
+	finish.get('a')!();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(starts).toEqual(['a', 'b', 'd']);
+	finish.get('b')!();
+	finish.get('d')!();
+	await tick();
+	expect(tasks.get('e')?.error?.includes('未发送')).toBe(true);
+	expect(starts).toEqual(['a', 'b', 'd', 'f']);
+	finish.get('f')!();
+	await tick();
+});

@@ -6,7 +6,8 @@
 	import { Textarea } from '$lib/components/ui/textarea';
 	import type { AgentExecutionRoute, AgentRoundIntent } from '$lib/domain/agent';
 	import { getAgentIntentLabel } from '$lib/domain/agent-routing';
-	import type { AppSettings, ApiProfile } from '$lib/domain/settings';
+	import type { AppSettings, ApiProfile, SavedPrompt } from '$lib/domain/settings';
+	import SavedPromptLibrary from './SavedPromptLibrary.svelte';
 	import type { InputImage, MaskDraft, TaskParams } from '$lib/domain/types';
 	import ReferenceImageStrip from './ReferenceImageStrip.svelte';
 
@@ -33,6 +34,8 @@
 		nextGalleryProfileOverrideId,
 		canSubmit,
 		canSubmitAgent,
+		submittingGalleryTask,
+		galleryTools,
 		maxInputImages,
 		maxOutputImages,
 		qualityOptions,
@@ -44,6 +47,7 @@
 		maskSupported,
 		maskUnsupportedReason,
 		onSubmit,
+		onSavedPromptsChange,
 		onPaste,
 		onOpenFilePicker,
 		onOpenSizePicker,
@@ -74,6 +78,8 @@
 		nextGalleryProfileOverrideId: string | null;
 		canSubmit: boolean;
 		canSubmitAgent: boolean;
+		submittingGalleryTask: boolean;
+		galleryTools: import('svelte').Snippet;
 		maxInputImages: number;
 		maxOutputImages: number;
 		qualityOptions: TaskParams['quality'][];
@@ -85,6 +91,7 @@
 		maskSupported: boolean;
 		maskUnsupportedReason: string | null;
 		onSubmit: () => void;
+		onSavedPromptsChange: (prompts: SavedPrompt[]) => void;
 		onPaste: (event: ClipboardEvent) => void | Promise<void>;
 		onOpenFilePicker: () => void;
 		onOpenSizePicker: () => void;
@@ -95,6 +102,13 @@
 	} = $props();
 
 	let showAgentAdvanced = $state(false);
+	let currentDraft = $derived(appMode === 'agent' ? agentPrompt : prompt);
+
+	function insertSavedPrompt(text: string) {
+		const next = currentDraft.trim() ? currentDraft + (currentDraft.endsWith('\n') ? '' : '\n') + text : text;
+		if (appMode === 'agent') agentPrompt = next;
+		else prompt = next;
+	}
 
 	function updateImageCount(event: Event) {
 		if (params.n === 'auto') return;
@@ -124,6 +138,7 @@
 		if (!settings.enterSubmit) return;
 		if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
 		event.preventDefault();
+		if (event.repeat || (appMode === 'gallery' && submittingGalleryTask)) return;
 		onSubmit();
 	}
 
@@ -426,15 +441,22 @@
 				</div>
 			{/if}
 
-			<div class={`flex items-center justify-between gap-3 ${embedded ? 'mt-2 min-h-5' : 'mt-2'}`}>
-				<p class="text-muted-foreground truncate text-xs">
+			<div class={`flex flex-wrap items-center justify-between gap-2 ${embedded ? 'mt-2 min-h-5' : 'mt-2'}`}>
+				<SavedPromptLibrary
+					prompts={settings.savedPrompts}
+					draft={currentDraft}
+					onChange={onSavedPromptsChange}
+					onUse={insertSavedPrompt}
+				/>
+				{#if appMode === 'gallery'}{@render galleryTools()}{/if}
+				<p class="text-muted-foreground min-w-0 flex-1 truncate text-xs">
 					{appMode === 'agent'
 						? `${getAgentRouteSummary()}${agentBlockReason ? ` · ${agentBlockReason}` : ` · 最大工具轮数 ${settings.agentMaxToolRounds}${settings.agentWebSearch ? ' · Web Search' : ''}`}`
 						: !activeProfile.apiKey
 							? '尚未配置 API'
 							: profileBlockReason
 								? profileBlockReason
-								: `${nextGalleryProfileOverrideId ? '临时复用 · ' : ''}${effectiveGalleryProfile.name} · ${effectiveGalleryProfile.model} · ${effectiveGalleryProfile.timeoutSecs}s${effectiveGalleryProfile.responseFormatB64Json ? ' · b64_json' : ''}`}
+								: `${nextGalleryProfileOverrideId ? '本次配置 · ' : ''}${effectiveGalleryProfile.name} · ${effectiveGalleryProfile.model} · ${effectiveGalleryProfile.timeoutSecs}s${effectiveGalleryProfile.responseFormatB64Json ? ' · b64_json' : ''}`}
 				</p>
 				{#if embedded && appMode === 'agent'}
 					<a
@@ -446,8 +468,6 @@
 						查看 API 文档
 						<ExternalLink class="size-3" />
 					</a>
-				{:else}
-					<p class="text-muted-foreground hidden text-xs sm:block">可粘贴或拖拽图片到窗口</p>
 				{/if}
 			</div>
 			{#if appMode === 'gallery' && effectiveGalleryProfile.provider === 'google' && typeof activeParams.n === 'number' && activeParams.n > 1}

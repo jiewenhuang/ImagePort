@@ -30,9 +30,9 @@ export interface AsyncTaskStorageEstimateOptions {
 	yieldToMainThread?: () => Promise<void>;
 }
 
-export function normalizeTasks(value: unknown): TaskRecord[] {
+export function normalizeTasks(value: unknown, phase: 'restore' | 'save' = 'restore'): TaskRecord[] {
 	if (!Array.isArray(value)) return [];
-	return value.map(normalizeTask).filter((task): task is TaskRecord => task != null);
+	return value.map((task) => normalizeTask(task, phase)).filter((task): task is TaskRecord => task != null);
 }
 
 export function buildExportedTasks(tasks: TaskRecord[]): ExportedTasks {
@@ -97,7 +97,7 @@ export async function estimateTasksStorageBytesAsync(
 
 	for (let index = 0; index < tasks.length; index += 1) {
 		if (options.signal?.aborted) return null;
-		const normalizedTask = normalizeTask(tasks[index]);
+		const normalizedTask = normalizeTask(tasks[index], 'restore');
 		if (normalizedTask != null) {
 			if (taskCount > 0) bytes += 1;
 			bytes += estimateJsonBytes(normalizedTask);
@@ -188,14 +188,18 @@ function estimateJsonStringBytes(value: string): number {
 	return bytes;
 }
 
-function normalizeTask(value: unknown): TaskRecord | null {
+function normalizeTask(value: unknown, phase: 'restore' | 'save'): TaskRecord | null {
 	if (!isRecord(value)) return null;
 	const id = getString(value.id, '');
 	const prompt = getString(value.prompt, '');
 	if (!id || !prompt) return null;
 	const createdAt = getNumber(value.createdAt, Date.now());
 	const status = normalizeTaskStatus(value.status);
-	const wasRunning = status === 'running';
+	const interrupted = phase === 'restore' && (status === 'running' || status === 'queued');
+	// Older desktop versions already persisted this message as a terminal error before dispatch.
+	const uncertainQueue =
+		(phase === 'restore' && status === 'queued') ||
+		(status === 'error' && value.error === '应用关闭或刷新，排队任务未发送');
 
 	return {
 		id,
@@ -206,10 +210,16 @@ function normalizeTask(value: unknown): TaskRecord | null {
 		images: normalizeStringArray(value.images),
 		thumbnailImages: normalizeStringArray(value.thumbnailImages),
 		...(isStoredTaskMedia(value.storedMedia) ? { storedMedia: value.storedMedia } : {}),
-		status: wasRunning ? 'error' : status,
-		error: wasRunning ? '任务在应用关闭或刷新时中断' : getNullableString(value.error),
+		status: interrupted ? 'error' : status,
+		batchId: getNullableString(value.batchId),
+		variantLabel: getNullableString(value.variantLabel),
+		error: uncertainQueue
+			? '应用关闭或刷新，无法确认请求是否已发送，请核对服务商记录后再重试'
+			: interrupted
+				? '任务在应用关闭或刷新时中断'
+				: getNullableString(value.error),
 		createdAt,
-		finishedAt: wasRunning ? createdAt : getNullableNumber(value.finishedAt),
+		finishedAt: interrupted ? createdAt : getNullableNumber(value.finishedAt),
 		failureCount: getNumber(value.failureCount, 0),
 		isFavorite: getBoolean(value.isFavorite, false),
 		favoriteCollectionIds: normalizeStringArray(value.favoriteCollectionIds),
@@ -234,7 +244,7 @@ function normalizeTask(value: unknown): TaskRecord | null {
 	};
 }
 
-function normalizeParams(value: unknown): TaskParams {
+export function normalizeParams(value: unknown): TaskParams {
 	const record = isRecord(value) ? value : {};
 	return {
 		size: getString(record.size, DEFAULT_PARAMS.size),
@@ -274,7 +284,15 @@ function normalizeMask(value: unknown): MaskDraft | null {
 }
 
 function normalizeTaskStatus(value: unknown): TaskRecord['status'] {
-	if (value === 'running' || value === 'done' || value === 'partial' || value === 'error') return value;
+	if (
+		value === 'queued' ||
+		value === 'canceled' ||
+		value === 'running' ||
+		value === 'done' ||
+		value === 'partial' ||
+		value === 'error'
+	)
+		return value;
 	return 'done';
 }
 
