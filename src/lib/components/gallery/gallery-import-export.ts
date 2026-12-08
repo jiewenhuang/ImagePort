@@ -47,6 +47,7 @@ export interface FullBackupImportResult {
 	settings: AppSettings;
 	agentConversations: AgentConversation[];
 	activeAgentConversationId: string | null;
+	presetsNeedingConnection: number;
 	summary: TaskImportSummary;
 }
 
@@ -114,9 +115,41 @@ export function mergeFullBackupImport(input: FullBackupImportInput): FullBackupI
 	for (const profile of backup.settings.profiles) {
 		if (!profilesById.has(profile.id)) profilesById.set(profile.id, profile);
 	}
+	const providers = new Map(input.settings.customProviders.map((provider) => [provider.id, provider]));
+	const conflictingProviders = new Set<string>();
+	for (const provider of backup.settings.customProviders) {
+		const local = providers.get(provider.id);
+		if (!local) providers.set(provider.id, provider);
+		else if (
+			JSON.stringify([local.submit, local.editSubmit, local.poll]) !==
+			JSON.stringify([provider.submit, provider.editSubmit, provider.poll])
+		) {
+			conflictingProviders.add(provider.id);
+		}
+	}
+	const backupProfiles = new Map(backup.settings.profiles.map((profile) => [profile.id, profile]));
+	const localPresetIds = new Set(input.settings.generationPresets.map((preset) => preset.id));
+	const importedPresets = backup.settings.generationPresets
+		.filter((preset) => !localPresetIds.has(preset.id))
+		.map((preset) => {
+			const source = preset.profileId && backupProfiles.get(preset.profileId);
+			const target = preset.profileId && profilesById.get(preset.profileId);
+			if (
+				source &&
+				target &&
+				source.provider === target.provider &&
+				source.apiProtocol === target.apiProtocol &&
+				source.apiMode === target.apiMode &&
+				source.baseUrl.replace(/\/+$/, '') === target.baseUrl.replace(/\/+$/, '') &&
+				!conflictingProviders.has(source.provider)
+			)
+				return preset;
+			return { ...preset, profileId: null };
+		});
 	const nextSettings = normalizeSettings({
 		...backup.settings,
-		generationPresets: [...input.settings.generationPresets, ...backup.settings.generationPresets],
+		customProviders: [...providers.values()],
+		generationPresets: [...input.settings.generationPresets, ...importedPresets],
 		savedPrompts: [...input.settings.savedPrompts, ...backup.settings.savedPrompts],
 		profiles: [...profilesById.values()],
 		activeProfileId: input.settings.activeProfileId
@@ -134,6 +167,7 @@ export function mergeFullBackupImport(input: FullBackupImportInput): FullBackupI
 
 	return {
 		settings: nextSettings,
+		presetsNeedingConnection: importedPresets.filter((preset) => !preset.profileId).length,
 		agentConversations: nextAgentConversations,
 		activeAgentConversationId: nextActiveAgentConversationId,
 		summary: createTaskImportSummary(input.tasks, backup.tasks)

@@ -16,7 +16,7 @@
 	import * as AlertDialog from '$lib/components/ui/alert-dialog';
 	import ImageActionContextMenu from './ImageActionContextMenu.svelte';
 	import { saveDataUrlToFile } from '$lib/storage/native-download';
-	import { extensionFromDataUrl } from '$lib/domain/download';
+	import { imageDownloadFileName } from '$lib/domain/download';
 	import type { OutputImageCount, TaskRecord } from '$lib/domain/types';
 	import { toast } from 'svelte-sonner';
 
@@ -76,7 +76,7 @@
 
 	function downloadImage(src: string, index: number) {
 		downloadError = null;
-		const fileName = `imageport-${task?.id ?? 'image'}-${index + 1}.${extensionFromDataUrl(src)}`;
+		const fileName = imageDownloadFileName(`imageport-${task?.id ?? 'image'}-${index + 1}`, src);
 		void saveDataUrlToFile(src, fileName)
 			.then((saved) => {
 				if (saved) toast.success('图片已保存', { description: fileName });

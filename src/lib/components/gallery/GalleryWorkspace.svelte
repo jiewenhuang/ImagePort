@@ -96,7 +96,12 @@
 		toggleTaskFavoriteCollection,
 		type FavoriteCollection
 	} from '$lib/domain/favorites';
-	import { buildTaskImageDownloadEntries, dataUrlToDownloadBytes, extensionFromDataUrl } from '$lib/domain/download';
+	import {
+		buildTaskImageDownloadEntries,
+		dataUrlToDownloadBytes,
+		extensionFromDataUrl,
+		imageDownloadFileName
+	} from '$lib/domain/download';
 	import { createZipBlob } from '$lib/domain/zip';
 	import { copyImageToClipboard } from '$lib/storage/image-clipboard';
 	import {
@@ -126,6 +131,7 @@
 	} from '$lib/tauri/http-client';
 	import {
 		deleteStoredInputDraft,
+		loadWithLocalFallback,
 		loadStoredInputDraft,
 		saveStoredInputDraft,
 		saveWithLocalFallback
@@ -493,7 +499,7 @@
 	async function hydrateStorage(isMounted: () => boolean) {
 		let draftHydrated = false;
 		try {
-			const savedDraft = (await loadStoredInputDraft()) ?? readLocalStorageJson(localStorage, INPUT_DRAFT_STORAGE_KEY);
+			const savedDraft = await loadWithLocalFallback(INPUT_DRAFT_STORAGE_KEY, loadStoredInputDraft);
 			if (savedDraft && isMounted()) {
 				const parsed = normalizeInputDraftSnapshot(savedDraft);
 				if (parsed) {
@@ -540,9 +546,9 @@
 			if (isMounted() && tasksHydrated) hasHydratedTasks = true;
 		}
 		try {
-			const storedAgentConversations =
-				(await loadStoredAgentConversations()) ??
-				normalizeAgentConversations(readLocalStorageJson(localStorage, AGENT_STORAGE_KEY));
+			const storedAgentConversations = normalizeAgentConversations(
+				await loadWithLocalFallback(AGENT_STORAGE_KEY, loadStoredAgentConversations)
+			);
 			if (isMounted()) {
 				const liveIds = new Set(agentConversations.map((conversation) => conversation.id));
 				agentConversations = [
@@ -568,11 +574,12 @@
 	$effect(() => {
 		if (!hasHydratedInputDraft) return;
 		if (!settings.persistInputOnRestart) {
-			localStorage.removeItem(INPUT_DRAFT_STORAGE_KEY);
-			void deleteStoredInputDraft();
+			void saveWithLocalFallback(INPUT_DRAFT_STORAGE_KEY, null, deleteStoredInputDraft).catch((error) => {
+				toast.error('草稿清除失败', { description: error instanceof Error ? error.message : String(error) });
+			});
 			return;
 		}
-		const draft = { prompt, params: { ...params }, inputImages, mask };
+		const draft = $state.snapshot({ prompt, params, inputImages, mask });
 		void saveWithLocalFallback(INPUT_DRAFT_STORAGE_KEY, draft, saveStoredInputDraft).catch((error) => {
 			toast.error('草稿保存失败', { description: error instanceof Error ? error.message : String(error) });
 		});
@@ -580,7 +587,11 @@
 
 	$effect(() => {
 		if (!hasHydratedAgentConversations) return;
-		void saveWithLocalFallback(AGENT_STORAGE_KEY, agentConversations, saveStoredAgentConversations).catch((error) => {
+		void saveWithLocalFallback(
+			AGENT_STORAGE_KEY,
+			$state.snapshot(agentConversations),
+			saveStoredAgentConversations
+		).catch((error) => {
 			toast.error('Agent 会话保存失败', { description: error instanceof Error ? error.message : String(error) });
 		});
 	});
@@ -1444,7 +1455,7 @@
 		mask = task.mask ? { ...task.mask } : null;
 		const reuseProfile = getTaskReuseProfile(settings, task);
 		nextGalleryProfileOverrideId = reuseProfile?.id ?? null;
-		presetModel = null;
+		presetModel = reuseProfile?.model ?? null;
 		if (reuseProfile) {
 			toast.info('已恢复任务参数', { description: `下次生成将临时使用 ${reuseProfile.name}` });
 		}
@@ -2368,6 +2379,11 @@
 				agentConversations = result.agentConversations;
 				activeAgentConversationId = result.activeAgentConversationId;
 				await applyTaskImport(result.summary);
+				if (result.presetsNeedingConnection) {
+					toast.warning(`有 ${result.presetsNeedingConnection} 个预设需要重新选择连接`, {
+						description: '在画廊的“参数预设”中核对地址和协议后选择连接。'
+					});
+				}
 				toast.success('完整备份已恢复', {
 					description: `新增 ${result.summary.addedCount} 个任务，跳过 ${result.summary.skippedDuplicateCount} 个重复任务`
 				});
@@ -2381,7 +2397,7 @@
 	}
 
 	function downloadImage(src: string, task: TaskRecord, index: number) {
-		const fileName = `imageport-${task.id}-${index + 1}.${extensionFromDataUrl(src)}`;
+		const fileName = imageDownloadFileName(`imageport-${task.id}-${index + 1}`, src);
 		void saveDataUrlToFile(src, fileName)
 			.then((saved) => {
 				if (saved) toast.success('图片已保存', { description: fileName });
@@ -2395,7 +2411,7 @@
 			downloadImage(src, task, index);
 			return;
 		}
-		const fileName = `imageport-image-${index + 1}.${extensionFromDataUrl(src)}`;
+		const fileName = imageDownloadFileName(`imageport-image-${index + 1}`, src);
 		void saveDataUrlToFile(src, fileName)
 			.then((saved) => {
 				if (saved) toast.success('图片已保存', { description: fileName });

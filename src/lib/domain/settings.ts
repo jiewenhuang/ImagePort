@@ -80,7 +80,7 @@ export interface FavoriteCollectionSetting {
 export interface GenerationPreset {
 	id: string;
 	name: string;
-	profileId: string;
+	profileId: string | null;
 	model: string;
 	params: TaskParams;
 }
@@ -324,7 +324,7 @@ export function getWorkspaceProfile(settings: AppSettings, role: WorkspaceProfil
 export function getTaskReuseProfile(settings: AppSettings, task: ReusableTaskProfileSnapshot): ApiProfile | null {
 	if (!settings.reuseTaskApiProfileTemporarily) return null;
 	const byId = task.apiProfileId ? settings.profiles.find((profile) => profile.id === task.apiProfileId) : null;
-	if (byId) return byId;
+	if (byId) return task.model?.trim() ? { ...byId, model: task.model.trim() } : byId;
 	return (
 		settings.profiles.find(
 			(profile) =>
@@ -990,8 +990,8 @@ function normalizeGenerationPresets(value: unknown): GenerationPreset[] {
 		const id = getString(item.id, '');
 		const name = getString(item.name, '');
 		const model = getString(item.model, '');
-		const profileId = getString(item.profileId, '');
-		if (id && name && model && profileId && !presets.has(id)) {
+		const profileId = getNullableString(item.profileId);
+		if (id && name && model && (profileId || item.profileId === null) && !presets.has(id)) {
 			presets.set(id, { id, name, model, profileId, params: normalizeParams(item.params) });
 		}
 	}

@@ -1,6 +1,5 @@
 import { writeFile } from '@tauri-apps/plugin-fs';
 import { save, type DialogFilter, type SaveDialogOptions } from '@tauri-apps/plugin-dialog';
-import { extensionFromDataUrl } from '$lib/domain/download';
 import { dataUrlToBytes } from './image-files';
 import { canUseTauriPlugins } from './runtime';
 
@@ -29,15 +28,21 @@ export async function saveBytesWithDialog(options: SaveBytesWithDialogOptions): 
 	return true;
 }
 
+export function imageSaveFilter(mime: string): DialogFilter | undefined {
+	switch (mime.toLowerCase()) {
+		case 'image/jpeg':
+			return { name: 'JPEG 图片', extensions: ['jpg', 'jpeg'] };
+		case 'image/png':
+			return { name: 'PNG 图片', extensions: ['png'] };
+		case 'image/webp':
+			return { name: 'WebP 图片', extensions: ['webp'] };
+	}
+}
+
 export async function saveDataUrlToFile(dataUrl: string, fileName: string): Promise<boolean> {
 	const { bytes, mime } = dataUrlToBytes(dataUrl);
 	if (canUseTauriPlugins()) {
-		const ext = extensionFromDataUrl(dataUrl);
-		const filter =
-			ext === 'jpg'
-				? { name: 'JPEG 图片', extensions: ['jpg', 'jpeg'] }
-				: { name: `${ext.toUpperCase()} 图片`, extensions: [ext] };
-		return saveBytesWithDialog({ fileName, bytes, filter });
+		return saveBytesWithDialog({ fileName, bytes, filter: imageSaveFilter(mime) });
 	}
 	downloadBlobInBrowser(new Blob([bytes], { type: mime }), fileName);
 	return true;

@@ -33,22 +33,43 @@ export function createGalleryTaskController(options: GalleryTaskControllerOption
 	// Map insertion order is the submission order. Only dispatch a job after its initial save settles.
 	const pending = new Map<string, { input: GalleryTaskInput; ready: boolean }>();
 	let slotsInUse = 0;
+	let pumping = false;
 
-	function pump() {
-		while (!disposed && slotsInUse < GALLERY_TASK_CONCURRENCY && pending.size) {
-			const job = pending.values().next().value!;
-			if (!job.ready) return;
-			const id = job.input.taskId;
-			pending.delete(id);
-			if (options.getTask(id)?.status !== 'queued') continue;
-			options.updateTask(id, (task) => ({ ...task, status: 'running' }));
-			const started = options.getTask(id);
-			if (started) void save(started);
-			slotsInUse++;
-			void run(job.input).finally(() => {
-				slotsInUse--;
-				pump();
-			});
+	async function pump() {
+		if (pumping) return;
+		pumping = true;
+		try {
+			while (!disposed && slotsInUse < GALLERY_TASK_CONCURRENCY && pending.size) {
+				const job = pending.values().next().value!;
+				if (!job.ready) return;
+				const id = job.input.taskId;
+				pending.delete(id);
+				if (options.getTask(id)?.status !== 'queued') continue;
+				options.updateTask(id, (task) => ({ ...task, status: 'running' }));
+				const started = options.getTask(id)!;
+				const saved = await save(started);
+				if (disposed || options.getTask(id)?.status !== 'running') continue;
+				if (!saved) {
+					const error = '任务状态保存失败，请求未发送';
+					options.updateTask(id, (task) => ({
+						...task,
+						status: 'error',
+						error,
+						finishedAt: Date.now(),
+						failureCount: getMissingOutputImageCount(task.params.n, task.images.length)
+					}));
+					await save(options.getTask(id)!);
+					if (!disposed && options.getTask(id)) options.onError(error);
+					continue;
+				}
+				slotsInUse++;
+				void run(job.input).finally(() => {
+					slotsInUse--;
+					void pump();
+				});
+			}
+		} finally {
+			pumping = false;
 		}
 	}
 
@@ -59,7 +80,7 @@ export function createGalleryTaskController(options: GalleryTaskControllerOption
 		pending.set(task.id, job);
 		await save(task);
 		job.ready = true;
-		pump();
+		void pump();
 	}
 
 	function withdraw(id: string) {
@@ -67,12 +88,12 @@ export function createGalleryTaskController(options: GalleryTaskControllerOption
 		options.updateTask(id, (task) => ({ ...task, status: 'canceled', finishedAt: Date.now() }));
 		const task = options.getTask(id);
 		if (task) void save(task);
-		pump();
+		void pump();
 	}
 
 	function discardPending(ids: string[]) {
 		for (const id of ids) pending.delete(id);
-		pump();
+		void pump();
 	}
 
 	async function save(task: TaskRecord): Promise<boolean> {

@@ -1,8 +1,37 @@
 import { describe, expect, test } from 'bun:test';
 import type { SaveDialogOptions } from '@tauri-apps/plugin-dialog';
-import { saveBytesWithDialog } from './native-download';
+import { imageDownloadFileName } from '$lib/domain/download';
+import { dataUrlToBytes } from './image-files';
+import { imageSaveFilter, saveBytesWithDialog } from './native-download';
 
 describe('native download helpers', () => {
+	for (const [type, suggested] of [
+		['image/gif', 'photo.gif'],
+		['image/avif', 'photo']
+	]) {
+		test(`preserves the confirmed path for ${type}`, async () => {
+			const dataUrl = `data:${type};base64,R0lGODlh`;
+			const { bytes, mime } = dataUrlToBytes(dataUrl);
+			const fileName = imageDownloadFileName('photo', dataUrl);
+			expect(fileName).toBe(suggested);
+			let dialogs = 0;
+			const chosen = type === 'image/gif' ? '/tmp/photo.gif' : '/tmp/user-selected.avif';
+			await saveBytesWithDialog({
+				fileName,
+				filter: imageSaveFilter(mime),
+				bytes,
+				save: async ({ filters }) => {
+					expect(++dialogs).toBe(1);
+					expect(filters).toBe(undefined);
+					return chosen;
+				},
+				write: async (path, data) => {
+					expect(path).toBe(chosen);
+					expect(data).toEqual(bytes);
+				}
+			});
+		});
+	}
 	test('confirms the corrected filename before writing when the dialog omits the extension', async () => {
 		const filter = { name: 'JPEG 图片', extensions: ['jpg', 'jpeg'] };
 		const dialogs: SaveDialogOptions[] = [];

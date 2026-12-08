@@ -3,8 +3,12 @@
 	import { toast } from 'svelte-sonner';
 	import GalleryWorkspace from '$lib/components/gallery/GalleryWorkspace.svelte';
 	import { DEFAULT_SETTINGS, normalizeSettings, type AppSettings } from '$lib/domain/settings';
-	import { readLocalStorageJson } from '$lib/domain/gallery-hydration';
-	import { loadStoredSettings, saveStoredSettings, saveWithLocalFallback } from '$lib/storage/app-store';
+	import {
+		loadWithLocalFallback,
+		loadStoredSettings,
+		saveStoredSettings,
+		saveWithLocalFallback
+	} from '$lib/storage/app-store';
 
 	const SETTINGS_STORAGE_KEY = 'imageport.gallery.settings';
 	let settings = $state<AppSettings>(normalizeSettings(DEFAULT_SETTINGS));
@@ -29,7 +33,7 @@
 
 	async function hydrateSettings() {
 		try {
-			const saved = (await loadStoredSettings()) ?? readLocalStorageJson(localStorage, SETTINGS_STORAGE_KEY);
+			const saved = await loadWithLocalFallback(SETTINGS_STORAGE_KEY, loadStoredSettings);
 			if (saved) {
 				const restored = normalizeSettings(saved);
 				settings = normalizeSettings({

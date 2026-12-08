@@ -186,14 +186,14 @@ export async function saveStoredTasks(
 	tasks: TaskRecord[],
 	options: TaskSnapshotPersistenceOptions = {}
 ): Promise<boolean> {
-	const normalizedTasks = normalizeTasks(tasks);
+	const normalizedTasks = normalizeTasks(tasks, 'save');
 	if (!shouldPersistTaskSnapshot(normalizedTasks, options)) return false;
 	saveQueue = saveQueue.catch(() => true).then(() => saveStoredTasksNow(normalizedTasks));
 	return saveQueue;
 }
 
 export async function saveStoredTask(task: TaskRecord): Promise<boolean> {
-	const normalizedTask = normalizeTasks([task])[0];
+	const normalizedTask = normalizeTasks([task], 'save')[0];
 	if (!normalizedTask) return false;
 	saveQueue = saveQueue.catch(() => true).then(() => saveStoredTaskNow(normalizedTask));
 	return saveQueue;

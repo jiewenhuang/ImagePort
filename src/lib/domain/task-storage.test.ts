@@ -115,6 +115,25 @@ describe('normalizeTasks', () => {
 		expect(tasks[0].streamPartialImageIds).toEqual(['partial-1']);
 	});
 
+	test('persists live dispatch states and treats older queue snapshots as uncertain after restart', () => {
+		const snapshots = normalizeTasks(
+			[
+				task({ status: 'running', finishedAt: null }),
+				task({ status: 'queued', finishedAt: null }),
+				task({ status: 'error', error: '应用关闭或刷新，排队任务未发送' })
+			],
+			'save'
+		);
+		expect(snapshots.slice(0, 2).map(({ status, finishedAt }) => [status, finishedAt])).toEqual([
+			['running', null],
+			['queued', null]
+		]);
+		for (const restored of normalizeTasks(snapshots).slice(1)) {
+			expect(restored.status).toBe('error');
+			expect(restored.error?.includes('无法确认请求是否已发送')).toBe(true);
+		}
+	});
+
 	test('marks running tasks as interrupted after reload', () => {
 		const tasks = normalizeTasks([task({ status: 'running', finishedAt: null })]);
 

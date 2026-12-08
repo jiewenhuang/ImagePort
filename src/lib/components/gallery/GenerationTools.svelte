@@ -49,7 +49,7 @@
 	let deleting = $state<string | null>(null);
 	const labels = {
 		queued: '等待发送',
-		running: '已发送，等待结果',
+		running: '处理中',
 		done: '已完成',
 		partial: '部分完成',
 		error: '失败',
@@ -164,9 +164,27 @@
 						<div class="min-w-0 flex-1">
 							<p class="truncate font-medium">{preset.name}</p>
 							<p class="text-muted-foreground break-words text-xs">
-								{connection?.name ?? '连接已删除'} · {preset.model} · {preset.params.size} · {preset.params.quality} · {preset
-									.params.output_format}
+								{connection?.name ?? '需要重新选择连接'} · {preset.model} · {preset.params.size} · {preset.params
+									.quality} · {preset.params.output_format}
 							</p>
+							{#if !connection}
+								<select
+									aria-label={`为「${preset.name}」选择连接`}
+									class="border-input mt-1 w-full rounded-md border p-1 text-xs"
+									onchange={(event) => {
+										const profileId = event.currentTarget.value;
+										if (profiles.some((item) => item.id === profileId))
+											onPresetsChange(presets.map((item) => (item.id === preset.id ? { ...item, profileId } : item)));
+									}}
+								>
+									<option value="">选择连接</option>
+									{#each profiles as candidate (candidate.id)}
+										<option value={candidate.id}
+											>{candidate.name} · {candidate.baseUrl} · {candidate.apiProtocol}</option
+										>
+									{/each}
+								</select>
+							{/if}
 						</div>
 						{#if deleting === preset.id}
 							<Button size="xs" variant="ghost" onclick={() => (deleting = null)}>取消</Button>
